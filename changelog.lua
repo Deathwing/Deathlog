@@ -30,6 +30,18 @@ local NO_CHANGELOG_VERSIONS = {
 local CHANGELOG_CONTENT = [[
 |cFFFFD700Deathlog Changelog|r
 
+|cFF00FF00[0.7.2] - 2026-12-03|r
+
+|cFFFFFFFFImprovements|r
+- Classic Era: German, French, Spanish and Russian clients place deaths by Era's own zone and dungeon names
+- Traditional Chinese clients show killer names in Traditional Chinese
+
+|cFFFFFFFFFixes|r
+- WoW Forever: players who share first name, guild and level no longer overwrite each other's deaths
+- Eye of the Storm filters find all its deaths, and WoW Forever German and French list each zone once
+- Burning Crusade: explored areas in Badlands and Tirisfal Glades match the game map
+- Deaths with forged positions from other players are ignored
+
 |cFF00FF00[0.7.1] - 2026-11-25|r
 
 |cFFFFFFFFWoW Forever|r

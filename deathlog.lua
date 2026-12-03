@@ -370,16 +370,7 @@ function Deathlog_findSharedDeath(name, date, level, probe)
 	end
 end
 
---- Returns true if player_data represents a known-fake (i.e. hunter feign-death bug) or purged death and should be suppressed.
---- Checks static and runtime purge lists, plus identical map_pos against all stored entries for the same player (a reliable fabrication signal).
-local function deathlog_isFilteredEntry(player_data)
-	local realm = Deathlog_realmKey()
-	local cs = DeathNotificationLib.Fletcher16(player_data)
-
-	if deathlog_hidden_names[player_data["name"]] then
-		return true
-	end
-
+local function isDroppedKey(realm, cs, player_data)
 	if deathlog_purged[realm] and deathlog_purged[realm][cs] then
 		return true
 	end
@@ -389,7 +380,21 @@ local function deathlog_isFilteredEntry(player_data)
 		return true
 	end
 
-	if Deathlog_isArchived(realm, cs, player_data["date"], player_data) then
+	return Deathlog_isArchived(realm, cs, player_data["date"], player_data)
+end
+
+--- Returns true if player_data represents a known-fake (i.e. hunter feign-death bug) or purged death and should be suppressed.
+--- Checks static and runtime purge lists, plus identical map_pos against all stored entries for the same player (a reliable fabrication signal).
+local function deathlog_isFilteredEntry(player_data)
+	local realm = Deathlog_realmKey()
+
+	if deathlog_hidden_names[player_data["name"]] then
+		return true
+	end
+
+	-- Forever: rows purged or archived before V35 sit under the wire checksum.
+	local cs, wire = (DeathNotificationLib.EntryKey or DeathNotificationLib.Fletcher16)(player_data), DeathNotificationLib.Fletcher16(player_data)
+	if isDroppedKey(realm, cs, player_data) or (wire ~= cs and isDroppedKey(realm, wire, player_data)) then
 		return true
 	end
 
@@ -432,6 +437,57 @@ local function makeRoomForEntry(realmName, checksum, player_data)
 	Deathlog_forgetEntryOrigin(realmName, checksum)
 	Deathlog_forgetNameIndex(realmName, have["name"], checksum)
 	return true
+end
+
+local function moveRow(realmName, from, to)
+	local db = deathlog_data[realmName]
+	local entry = db[from]
+	db[to], db[from] = entry, nil
+	local name = entry["name"]
+	local by_name = name_index[realmName] and name_index[realmName][name]
+	if by_name then
+		by_name[from] = nil
+		by_name[to] = true
+	end
+	local map = deathlog_data_map[realmName]
+	if type(map) == "table" and map[name] == from then map[name] = to end
+	Deathlog_moveEntryOrigin(realmName, from, to)
+end
+
+--- Forever: a row that gained its surname moves from "First-NNNN" to "First Surname-NNNN" when that key is free.
+---@param realmName string
+---@param cs string
+---@param entry table  the row stored under cs
+---@return string key  where the row is stored now
+local function settleKey(realmName, cs, entry)
+	local key = Deathlog_ownKey(cs, entry)
+	if key == cs or deathlog_data[realmName][key] ~= nil then return cs end
+	moveRow(realmName, cs, key)
+	return key
+end
+
+--- Forever: settleKey for every stored row; an occupied key leaves the row in place.
+---@param realmName string
+---@return number moved
+local function foreverOwnKeys(realmName)
+	local db = deathlog_data[realmName]
+	if not Deathlog_IS_FOREVER or type(db) ~= "table" then return 0 end
+	local moves = {}
+	for cs, entry in pairs(db) do
+		if type(entry) == "table" then
+			local key = Deathlog_ownKey(cs, entry)
+			if key ~= cs and db[key] == nil then moves[cs] = key end
+		end
+	end
+	local moved = 0
+	for cs, key in pairs(moves) do
+		if db[key] == nil then
+			moveRow(realmName, cs, key)
+			moved = moved + 1
+		end
+	end
+	if moved > 0 then name_index[realmName] = nil end
+	return moved
 end
 
 local function newEntry(_player_data, _checksum, num_peer_checks, in_guild, source)
@@ -514,13 +570,13 @@ local function newEntry(_player_data, _checksum, num_peer_checks, in_guild, sour
 						deathlog_data[realmName][cs] = merged
 						-- Merged rows keep the original key, so attribute the live
 						-- sender to that key rather than the incoming checksum.
-						Deathlog_recordEntryOrigin(realmName, cs, _checksum, source)
+						Deathlog_recordEntryOrigin(realmName, settleKey(realmName, cs, merged), _checksum, source)
 						return
 					else
 						-- Equal quality - merge into existing, skip
 						local merged = DeathNotificationLib.MergeEntries(entry, _player_data)
 						deathlog_data[realmName][cs] = merged
-						Deathlog_recordEntryOrigin(realmName, cs, _checksum, source)
+						Deathlog_recordEntryOrigin(realmName, settleKey(realmName, cs, merged), _checksum, source)
 						return
 					end
 				end
@@ -531,7 +587,7 @@ local function newEntry(_player_data, _checksum, num_peer_checks, in_guild, sour
 		end
 	end
 
-	local modified_checksum = DeathNotificationLib.Fletcher16(_player_data)
+	local modified_checksum = (DeathNotificationLib.EntryKey or DeathNotificationLib.Fletcher16)(_player_data)
 
 	if Deathlog_IS_FOREVER and not makeRoomForEntry(realmName, modified_checksum, _player_data) then return end
 
@@ -953,6 +1009,7 @@ local function handleEvent(self, event, ...)
 
 		-- One-time dedup cleanup of existing data (runs before stats/widgets)
 		deathlog_runDedupCleanup()
+		foreverOwnKeys(realmName)
 
 		local version = GetAddOnMetadata("Deathlog", "Version")
 		DeathNotificationLib.AttachAddon({

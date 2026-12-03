@@ -150,6 +150,26 @@ function Deathlog_entryFullName(entry)
 	return name
 end
 
+--- Forever: "First Surname-NNNN" for a row stored under "First-NNNN" that carries its surname, else `cs`; keeps the stored number, which a merged row no longer hashes to.
+---@param cs string
+---@param entry table
+---@return string
+function Deathlog_ownKey(cs, entry)
+	local name = entry and entry["name"]
+	local full = Deathlog_entryFullName(entry)
+	if type(cs) ~= "string" or type(name) ~= "string" or full == name or cs:sub(1, #name + 1) ~= name .. "-" then return cs end
+	return full .. cs:sub(#name + 1)
+end
+
+--- "First-NNNN" for a "First Surname-NNNN" key, else the key itself.
+---@param key string
+---@return string
+function Deathlog_firstNameKey(key)
+	if type(key) ~= "string" then return key end
+	local first, num = key:match("^(%S+) .-(%-%d+)$")
+	return first and (first .. num) or key
+end
+
 ---@param entry table
 ---@return any
 local function storedSurname(entry)
@@ -1878,6 +1898,18 @@ function Deathlog_forgetEntryOrigin(realmName, checksum)
 	if realm_origins then realm_origins[checksum] = nil end
 end
 
+--- Carry the origin record of a row that moves to a free key.
+---@param realmName string
+---@param from string
+---@param to string
+function Deathlog_moveEntryOrigin(realmName, from, to)
+	local realm_origins = deathlog_entry_origin and deathlog_entry_origin[realmName]
+	if realm_origins then
+		realm_origins[to], realm_origins[from] = realm_origins[from], nil
+	end
+	dnl_checksum_by_stored_key[to], dnl_checksum_by_stored_key[from] = dnl_checksum_by_stored_key[from], nil
+end
+
 --- Drop origin records whose entry is no longer in the database. Origins are
 --- only useful while the row they describe exists, but purges and merges delete
 --- rows without going through Deathlog_forgetEntryOrigin, so this sweeps the
@@ -1894,7 +1926,7 @@ function Deathlog_pruneEntryOrigins()
 end
 
 --- Sender lookup straight from an entry.
---- Recomputing the Fletcher16 is only a fast path: merging a lower-quality
+--- Recomputing the entry key is only a fast path: merging a lower-quality
 --- arrival into a stored entry rewrites its fields but keeps the original key,
 --- so a merged row no longer hashes to the key it lives under. Fall back to
 --- matching the stored table by identity, which stays correct across merges.
@@ -1903,10 +1935,10 @@ end
 ---@return string|nil guid
 function Deathlog_getEntrySenderForData(player_data)
 	if not player_data or not player_data["name"] then return nil end
-	if not (DeathNotificationLib and DeathNotificationLib.Fletcher16) then return nil end
+	if not (DeathNotificationLib and DeathNotificationLib.EntryKey) then return nil end
 
 	local realmName = Deathlog_getEntryRealm(player_data)
-	local sender, guid = Deathlog_getEntrySender(realmName, DeathNotificationLib.Fletcher16(player_data))
+	local sender, guid = Deathlog_getEntrySender(realmName, DeathNotificationLib.EntryKey(player_data))
 	if sender then return sender, guid end
 
 	-- Only live entries are ever recorded, so this table is far smaller than the db.
@@ -2168,13 +2200,13 @@ end
 ---@return string|nil sender
 function Deathlog_getEntryReportLine(player_data)
 	if not player_data or not player_data["name"] then return nil end
-	if not (DeathNotificationLib and DeathNotificationLib.Fletcher16 and DeathNotificationLib.GetEntryOrigin) then
+	if not (DeathNotificationLib and DeathNotificationLib.EntryKey and DeathNotificationLib.GetEntryOrigin) then
 		return nil
 	end
 
 	-- A merged row is stored under a key that no longer matches DNL's checksum,
 	-- so map the stored key back to the checksum DNL recorded the line ID under.
-	local cs = DeathNotificationLib.Fletcher16(player_data)
+	local cs = DeathNotificationLib.EntryKey(player_data)
 	local dnl_cs = dnl_checksum_by_stored_key[cs]
 	if not dnl_cs then
 		-- Merges rewrite fields but keep the original key, so the recomputed
@@ -2190,7 +2222,7 @@ function Deathlog_getEntryReportLine(player_data)
 		end
 	end
 
-	local sender, _, _, line_id = DeathNotificationLib.GetEntryOrigin(dnl_cs or cs)
+	local sender, _, _, line_id = DeathNotificationLib.GetEntryOrigin(dnl_cs or DeathNotificationLib.Fletcher16(player_data))
 	if line_id then return line_id, sender end
 	return nil
 end

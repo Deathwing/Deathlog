@@ -26,6 +26,8 @@ local id_to_npc = DeathNotificationLib.ID_TO_NPC
 local instance_to_id = DeathNotificationLib.INSTANCE_TO_ID
 local id_to_instance = DeathNotificationLib.ID_TO_INSTANCE
 local zone_to_id = DeathNotificationLib.ZONE_TO_ID
+-- Battleground deaths recorded by zone; zone and instance names differ in some locales.
+local BATTLEGROUND_ZONE_TO_INSTANCE = { [1459] = 30, [1460] = 489, [1461] = 529, [1956] = 566 }
 local deathlog_environment_damage = DeathNotificationLib.ENVIRONMENT_DAMAGE
 local instance_categories = DeathNotificationLib.INSTANCE_CATEGORIES
 local zone_categories = DeathNotificationLib.ZONE_CATEGORIES
@@ -1168,6 +1170,12 @@ local function drawLogTab(container)
 		local function setFilter()
 			local key = font_container.zone_dd.val
 			if key ~= "" then
+				local selected = {}
+				for _, zones in pairs(zone_to_id) do
+					if zones[key] then
+						selected[zones[key]] = true
+					end
+				end
 				zone_filter = function(_, _entry)
 					-- Look up zone in all expansions
 					for _, zones in pairs(zone_to_id) do
@@ -1178,6 +1186,12 @@ local function drawLogTab(container)
 					-- Look up instance in all expansions
 					for _, instances in pairs(instance_to_id) do
 						if instances[key] and instances[key] == tonumber(_entry["instance_id"]) then
+							return true
+						end
+					end
+					local instance_id = tonumber(_entry["instance_id"])
+					for map_id, battleground in pairs(BATTLEGROUND_ZONE_TO_INSTANCE) do
+						if battleground == instance_id and selected[map_id] then
 							return true
 						end
 					end
@@ -1440,6 +1454,12 @@ local function drawLogTab(container)
 		local function setFilter()
 			local key = font_container.instance_dd.val
 			if key ~= "" then
+				local selected = {}
+				for _, instances in pairs(instance_to_id) do
+					if instances[key] then
+						selected[instances[key]] = true
+					end
+				end
 				zone_filter = function(_, _entry)
 					-- Look up zone in all expansions
 					for _, zones in pairs(zone_to_id) do
@@ -1453,7 +1473,8 @@ local function drawLogTab(container)
 							return true
 						end
 					end
-					return false
+					local battleground = BATTLEGROUND_ZONE_TO_INSTANCE[tonumber(_entry["map_id"])]
+					return battleground ~= nil and selected[battleground] == true
 				end
 				applyFilter()
 			else

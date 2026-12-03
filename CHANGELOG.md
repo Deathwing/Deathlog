@@ -2,6 +2,18 @@
 
 All notable changes to Deathlog will be documented in this file.
 
+## [0.7.2] - 2026-12-03
+
+### Improvements
+- Classic Era: German, French, Spanish and Russian clients place deaths by Era's own zone and dungeon names.
+- Traditional Chinese clients show killer names in Traditional Chinese.
+
+### Fixes
+- WoW Forever: players who share first name, guild and level no longer overwrite each other's deaths.
+- Eye of the Storm filters find all its deaths, and WoW Forever German and French list each zone once.
+- Burning Crusade: explored areas in Badlands and Tirisfal Glades match the game map.
+- Deaths with forged positions from other players are ignored.
+
 ## [0.7.1] - 2026-11-25
 
 ### WoW Forever
