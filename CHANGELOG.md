@@ -2,6 +2,14 @@
 
 All notable changes to Deathlog will be documented in this file.
 
+## [0.7.3] - 2026-12-09
+
+### WoW Forever
+- Traditional Chinese clients show killer names in Traditional Chinese.
+
+### Fixes
+- Hiding the death channel from chat no longer relies on Blizzard's outdated chat function.
+
 ## [0.7.2] - 2026-12-03
 
 ### Improvements

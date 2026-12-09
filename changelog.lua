@@ -30,6 +30,14 @@ local NO_CHANGELOG_VERSIONS = {
 local CHANGELOG_CONTENT = [[
 |cFFFFD700Deathlog Changelog|r
 
+|cFF00FF00[0.7.3] - 2026-12-09|r
+
+|cFFFFFFFFWoW Forever|r
+- Traditional Chinese clients show killer names in Traditional Chinese
+
+|cFFFFFFFFFixes|r
+- Hiding the death channel from chat no longer relies on Blizzard's outdated chat function
+
 |cFF00FF00[0.7.2] - 2026-12-03|r
 
 |cFFFFFFFFImprovements|r
