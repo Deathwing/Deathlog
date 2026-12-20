@@ -36,6 +36,11 @@ jobs:
           path: playground
           token: ${{ secrets.INTERNAL_REPO_TOKEN }}
 
+      - name: Check out the pinned shared tooling
+        uses: ./playground/.github/actions/shared-tooling
+        with:
+          token: ${{ secrets.INTERNAL_REPO_TOKEN }}
+
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
@@ -88,37 +93,31 @@ jobs:
         continue-on-error: true
         run: |
           if [[ -z "$CF_UPLOAD_TOKEN" ]]; then echo "CF_UPLOAD_TOKEN not configured; skipping."; exit 0; fi
-          node upload.js upload --release --only Deathlog,DeathlogData,DeathNotificationLib,DeathNotificationLibData,ProfanityLib,ProfanityLibData
+          node shared/upload.js upload --release --record-data --only Deathlog,DeathlogData,DeathNotificationLib,DeathNotificationLibData,ProfanityLib,ProfanityLibData
 
       - name: Publish bundled package to Wago
         id: wago
         continue-on-error: true
         run: |
           if [[ -z "$WAGO_API_TOKEN" ]]; then echo "WAGO_API_TOKEN not configured; skipping."; exit 0; fi
-          node publish-wago.js --project-id "$WAGO_PROJECT_ID" --zip dist/Deathlog_Bundled.zip --toc ../Deathlog.toc --label "$GITHUB_REF_NAME" --changelog dist/release-notes.md
+          node shared/publish-wago.js --project-id "$WAGO_PROJECT_ID" --zip dist/Deathlog_Bundled.zip --toc ../Deathlog.toc --label "$GITHUB_REF_NAME" --changelog dist/release-notes.md
 
       - name: Publish bundled package to WoWInterface
         id: wowinterface
         continue-on-error: true
         run: |
           if [[ -z "$WOWI_API_TOKEN" ]]; then echo "WOWI_API_TOKEN not configured; skipping."; exit 0; fi
-          node publish-wowi.js --addon-id "$WOWI_ADDON_ID" --zip dist/Deathlog_Bundled.zip --toc ../Deathlog.toc --version "$GITHUB_REF_NAME" --changelog dist/release-notes.md
+          node shared/publish-wowi.js --addon-id "$WOWI_ADDON_ID" --zip dist/Deathlog_Bundled.zip --toc ../Deathlog.toc --version "$GITHUB_REF_NAME" --changelog dist/release-notes.md
 
       - name: Notify Discord
         id: discord
         continue-on-error: true
         run: |
           if [[ -z "$DISCORD_RELEASE_WEBHOOK_URL" ]]; then echo "DISCORD_RELEASE_WEBHOOK_URL not configured; skipping."; exit 0; fi
-          node upload.js discord-release
-
-      - name: Record published data fingerprints
-        # The nightly compares against these, so it does not re-upload the data this release published.
-        if: steps.curseforge.outcome == 'success'
-        continue-on-error: true
-        run: node tools/nightly-fingerprint.mjs update
+          node shared/upload.js discord-release
 
       - name: Persist release state
-        # upload.js records which version+changelog was last announced per package
+        # shared/upload.js records which version+changelog was last announced per package
         # in release-state/discord-release-state.json so unchanged sub-addons (e.g.
         # DeathNotificationLib) aren't re-announced every release. The playground
         # checkout is fresh each run, so commit the updated state back to the
