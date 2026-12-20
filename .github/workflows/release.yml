@@ -32,7 +32,7 @@ jobs:
       - name: Checkout private release tooling
         uses: actions/checkout@v4
         with:
-          repository: Deathwing/Deathlog-Internal
+          repository: Deathwing-Studios/Deathlog-Internal
           path: playground
           token: ${{ secrets.INTERNAL_REPO_TOKEN }}
 
