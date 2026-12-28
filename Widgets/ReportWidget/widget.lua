@@ -21,7 +21,7 @@ along with the Deathlog AddOn. If not, see <http://www.gnu.org/licenses/>.
 
 local widget_name = "ReportWidget"
 
--- Queue of players to report: { [name] = { name, guid, race_id, class_id, guild, map_id, map_pos, instance_id, timestamp } }
+-- Queue of players to report: { [name] = { name, guid, race_id, class_id, guild, map_id, map_pos, instance_id, timestamp } }; key is "First Surname" on Forever
 local report_queue = {}
 local report_queue_order = {} -- Ordered list of names for FIFO processing
 
@@ -123,9 +123,10 @@ SlashCmdList["DEATHLOGREPORT"] = function()
 	end
 	
 	-- The macro already did /target <name>, so just read current target
-	local target_name = UnitName("target")
+	local target_name = DeathNotificationLib.UnitFullName("target")
+	local targeted = target_name and target_name:lower() == entry.name:lower()
 
-	if target_name and target_name:lower() == entry.name:lower() then
+	if targeted then
 		-- Successfully targeted! Gather all the info
 		local level = UnitLevel("target")
 		local guild = GetGuildInfo("target")
@@ -133,8 +134,10 @@ SlashCmdList["DEATHLOGREPORT"] = function()
 		local _, _, race_id = UnitRace("target")
 		
 		-- Use GUID-based info if we didn't get it from targeting
-		if not class_id then class_id = entry.class_id end
-		if not race_id then race_id = entry.race_id end
+		if Deathlog_isSecret(level) then level = nil end
+		if Deathlog_isSecret(guild) then guild = entry.guild end
+		if Deathlog_isSecret(class_id) or not class_id then class_id = entry.class_id end
+		if Deathlog_isSecret(race_id) or not race_id then race_id = entry.race_id end
 		
 		-- Create the death entry
 		Deathlog_ReportWidget_CreateEntry(entry.name, level, guild, race_id, class_id, entry.map_id, entry.map_pos, entry.instance_id)
@@ -145,7 +148,9 @@ SlashCmdList["DEATHLOGREPORT"] = function()
 		-- Targeting failed (player out of range/released), try /who as fallback
 		if DeathNotificationLib.WhoPlayer then
 			DeathNotificationLib.WhoPlayer(entry.name, function(who_info)
-				if who_info then
+				if report_queue[entry.name] ~= entry then return end
+				if who_info and not (Deathlog_isSecret(who_info.filename) or Deathlog_isSecret(who_info.raceStr)
+					or Deathlog_isSecret(who_info.level) or Deathlog_isSecret(who_info.fullGuildName)) then
 					local who_class_id = who_info.filename and DeathNotificationLib.CLASS_FILE_TO_ID[who_info.filename] or nil
 					local who_race_id = who_info.raceStr and DeathNotificationLib.RACE_NAME_TO_ID[who_info.raceStr] or nil
 
@@ -159,7 +164,7 @@ SlashCmdList["DEATHLOGREPORT"] = function()
 
 			-- Timeout for /who
 			C_Timer.After(5, function()
-				if report_queue[entry.name] then
+				if report_queue[entry.name] == entry then
 					Deathlog_ReportWidget_CreateEntry(entry.name, nil, entry.guild, entry.race_id, entry.class_id, entry.map_id, entry.map_pos, entry.instance_id)
 					Deathlog_ReportWidget_RemoveFromQueue(entry.name)
 				end
@@ -179,7 +184,7 @@ function Deathlog_ReportWidget_CreateEntry(name, level, guild, race_id, class_id
 		return
 	end
 
-	local success, error_message = DeathNotificationLib.BroadcastReportedDeath(name, guild, -1, race_id, class_id, level, instance_id, map_id, map_pos, GetServerTime(), nil, nil)
+	local success, error_message = DeathNotificationLib.BroadcastReportedDeath(name, guild, -1, race_id, class_id, level, instance_id, map_id, map_pos, GetServerTime())
 	if not success then
 		print("|cffFF6600[Deathlog]|r ReportWidget: Failed to broadcast death - " .. (error_message or "unknown error"))
 	end
@@ -191,13 +196,10 @@ local function reportWidgetQueuePlayer(name, guid, race_id, class_id, guild, map
 	if deathlog_settings and deathlog_settings[widget_name] and deathlog_settings[widget_name]["enable"] == false then
 		return false
 	end
-	
-	-- Don't queue if already in queue
-	if report_queue[name] then
-		return false
-	end
-	
-	-- Add to queue
+
+	if Deathlog_IS_FOREVER and not DeathNotificationLib.SplitFullName(name) then return false end
+	if report_queue[name] then return false end
+
 	report_queue[name] = {
 		name = name,
 		guid = guid,
@@ -214,9 +216,10 @@ local function reportWidgetQueuePlayer(name, guid, race_id, class_id, guild, map
 	-- Update and show widget
 	Deathlog_ReportWidget_UpdateDisplay()
 	
-	-- Set timeout to auto-remove after 60 seconds
+	-- Expire only this lookup, even if the same name was queued again.
+	local pending = report_queue[name]
 	C_Timer.After(60, function()
-		if report_queue[name] then
+		if report_queue[name] == pending then
 			Deathlog_ReportWidget_RemoveFromQueue(name)
 		end
 	end)
@@ -224,15 +227,15 @@ local function reportWidgetQueuePlayer(name, guid, race_id, class_id, guild, map
 	return true
 end
 
--- Remove a player from the queue (called when death is reported by others too)
-function Deathlog_ReportWidget_RemoveFromQueue(name)
-	if not report_queue[name] then return end
+-- Remove a player from the queue (called when death is reported by others too); key is "First Surname" on Forever
+function Deathlog_ReportWidget_RemoveFromQueue(key)
+	if not report_queue[key] then return end
 	
-	report_queue[name] = nil
+	report_queue[key] = nil
 	
 	-- Remove from ordered list
 	for i, n in ipairs(report_queue_order) do
-		if n == name then
+		if n == key then
 			table.remove(report_queue_order, i)
 			break
 		end
@@ -371,7 +374,7 @@ local function hookDeathNotifications()
 		DeathNotificationLib.HookOnNewEntry(function(_player_data)
 			if _player_data and _player_data["name"] then
 				-- Someone else reported this death, remove from our queue
-				Deathlog_ReportWidget_RemoveFromQueue(_player_data["name"])
+				Deathlog_ReportWidget_RemoveFromQueue(_player_data.name)
 			end
 		end)
 	end

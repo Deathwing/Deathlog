@@ -156,7 +156,6 @@ function deadliest_creatures_container.updateMenuElement(scroll_frame, current_m
 	else
 		deadliest_creatures_container.heading_description:Hide()
 	end
-	local num_recorded_kills = 0 -- TODO: currently unused; wire into UI or remove
 	for i = 1, 10 do
 		deadliest_creatures_textures[i]:Hide()
 	end

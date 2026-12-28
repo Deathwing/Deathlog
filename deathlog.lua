@@ -56,6 +56,7 @@ local function initVariables()
 	deathlog_personal_data = deathlog_personal_data or {}
 	deathlog_dev_data = deathlog_dev_data or {}
 	deathlog_char_data = deathlog_char_data or {}
+	deathlog_char_state = deathlog_char_state or {}
 	---@diagnostic enable: lowercase-global
 end
 initVariables()
@@ -149,6 +150,7 @@ local function handleHiddenCommand(command, name)
 			DEFAULT_CHAT_FRAME:AddMessage("|cffffd200Deathlog:|r usage: |cffffffff/dl unhide <name>|r")
 			return
 		end
+		name = Deathlog_resolveHiddenName(name)
 		if not Deathlog_isNameHidden(name) then
 			DEFAULT_CHAT_FRAME:AddMessage("|cffffd200Deathlog:|r |cffffffff" .. name .. "|r is not hidden.")
 			return
@@ -312,16 +314,20 @@ end
 
 -- sync_options registered in handleEvent after loadWidgets() so it appears last in the sidebar
 
--- In-memory index: name_index[realmName][player_name] = { [checksum] = true, ... }
+-- In-memory index: name_index[realmName][indexName(player_name)] = { [checksum] = true, ... }
 -- Allows efficient lookup of ALL existing entries for a player name (not just the latest).
 -- Built lazily on first access per realm, maintained on insert/remove.
 local name_index = {}
+
+local function indexName(name)
+	return Deathlog_IS_FOREVER and type(name) == "string" and name:lower() or name
+end
 
 local function ensureNameIndex(realmName)
 	if name_index[realmName] then return end
 	name_index[realmName] = {}
 	for checksum, entry in pairs(deathlog_data[realmName] or {}) do
-		local n = entry["name"]
+		local n = indexName(entry["name"])
 		if n then
 			if not name_index[realmName][n] then
 				name_index[realmName][n] = {}
@@ -332,7 +338,7 @@ local function ensureNameIndex(realmName)
 end
 
 function Deathlog_forgetNameIndex(realmName, name, checksum)
-	local by_name = name and name_index[realmName] and name_index[realmName][name]
+	local by_name = name and name_index[realmName] and name_index[realmName][indexName(name)]
 	if by_name then
 		by_name[checksum] = nil
 	end
@@ -344,14 +350,14 @@ end
 ---@return table<string, boolean>
 function Deathlog_checksumsForName(realmName, name)
 	ensureNameIndex(realmName)
-	return name_index[realmName][name] or {}
+	return name_index[realmName][indexName(name)] or {}
 end
 
 --- The stored shared-log death of `name` within the dedup window of `date`, if any.
 ---@param name string
 ---@param date number
 ---@param level number
----@param probe table|nil  Forever: the death itself, so another player with this first name is skipped
+---@param probe table|nil  Forever: compare class and race as well as the name
 ---@return table|nil entry
 ---@return string|nil checksum
 function Deathlog_findSharedDeath(name, date, level, probe)
@@ -359,9 +365,9 @@ function Deathlog_findSharedDeath(name, date, level, probe)
 	local entries = deathlog_data[realmName]
 	if not entries then return nil end
 	ensureNameIndex(realmName)
-	for cs in pairs(name_index[realmName][name] or {}) do
+	for cs in pairs(name_index[realmName][indexName(name)] or {}) do
 		local entry = entries[cs]
-		if entry and not (probe and Deathlog_isOtherPlayer(entry, probe)) then
+		if entry and not (probe and DeathNotificationLib.IsOtherPlayer(entry, probe)) then
 			local window = DeathNotificationLib.GetDedupWindow(math.max(level, tonumber(entry["level"]) or 0))
 			if math.abs(date - (tonumber(entry["date"]) or 0)) <= window then
 				return entry, cs
@@ -388,22 +394,21 @@ end
 local function deathlog_isFilteredEntry(player_data)
 	local realm = Deathlog_realmKey()
 
-	if deathlog_hidden_names[player_data["name"]] then
+	if deathlog_hidden_names[player_data.name] then
 		return true
 	end
 
-	-- Forever: rows purged or archived before V35 sit under the wire checksum.
-	local cs, wire = (DeathNotificationLib.EntryKey or DeathNotificationLib.Fletcher16)(player_data), DeathNotificationLib.Fletcher16(player_data)
-	if isDroppedKey(realm, cs, player_data) or (wire ~= cs and isDroppedKey(realm, wire, player_data)) then
+	local cs = DeathNotificationLib.EntryKey(player_data)
+	if isDroppedKey(realm, cs, player_data) then
 		return true
 	end
 
 	local new_pos = player_data["map_pos"]
-	local pname = player_data["name"]
+	local pname = indexName(player_data["name"])
 	if new_pos and pname and name_index[realm] and name_index[realm][pname] then
 		for existing_cs, _ in pairs(name_index[realm][pname]) do
 			local stored = deathlog_data[realm] and deathlog_data[realm][existing_cs]
-			if stored and stored["map_pos"] == new_pos and not Deathlog_isOtherPlayer(stored, player_data) then
+			if stored and stored["map_pos"] == new_pos and not DeathNotificationLib.IsOtherPlayer(stored, player_data) then
 				return true
 			end
 		end
@@ -425,7 +430,7 @@ local function makeRoomForEntry(realmName, checksum, player_data)
 	if type(have) ~= "table" or have == player_data then return true end
 	local level = math.max(tonumber(have["level"]) or 0, tonumber(player_data["level"]) or 0)
 	local d_have, d_new = tonumber(have["date"]) or 0, tonumber(player_data["date"]) or 0
-	if not Deathlog_isOtherPlayer(have, player_data) and math.abs(d_have - d_new) <= DeathNotificationLib.GetDedupWindow(level) then
+	if not DeathNotificationLib.IsOtherPlayer(have, player_data) and math.abs(d_have - d_new) <= DeathNotificationLib.GetDedupWindow(level) then
 		return true
 	end
 	if d_new < d_have then
@@ -437,57 +442,6 @@ local function makeRoomForEntry(realmName, checksum, player_data)
 	Deathlog_forgetEntryOrigin(realmName, checksum)
 	Deathlog_forgetNameIndex(realmName, have["name"], checksum)
 	return true
-end
-
-local function moveRow(realmName, from, to)
-	local db = deathlog_data[realmName]
-	local entry = db[from]
-	db[to], db[from] = entry, nil
-	local name = entry["name"]
-	local by_name = name_index[realmName] and name_index[realmName][name]
-	if by_name then
-		by_name[from] = nil
-		by_name[to] = true
-	end
-	local map = deathlog_data_map[realmName]
-	if type(map) == "table" and map[name] == from then map[name] = to end
-	Deathlog_moveEntryOrigin(realmName, from, to)
-end
-
---- Forever: a row that gained its surname moves from "First-NNNN" to "First Surname-NNNN" when that key is free.
----@param realmName string
----@param cs string
----@param entry table  the row stored under cs
----@return string key  where the row is stored now
-local function settleKey(realmName, cs, entry)
-	local key = Deathlog_ownKey(cs, entry)
-	if key == cs or deathlog_data[realmName][key] ~= nil then return cs end
-	moveRow(realmName, cs, key)
-	return key
-end
-
---- Forever: settleKey for every stored row; an occupied key leaves the row in place.
----@param realmName string
----@return number moved
-local function foreverOwnKeys(realmName)
-	local db = deathlog_data[realmName]
-	if not Deathlog_IS_FOREVER or type(db) ~= "table" then return 0 end
-	local moves = {}
-	for cs, entry in pairs(db) do
-		if type(entry) == "table" then
-			local key = Deathlog_ownKey(cs, entry)
-			if key ~= cs and db[key] == nil then moves[cs] = key end
-		end
-	end
-	local moved = 0
-	for cs, key in pairs(moves) do
-		if db[key] == nil then
-			moveRow(realmName, cs, key)
-			moved = moved + 1
-		end
-	end
-	if moved > 0 then name_index[realmName] = nil end
-	return moved
 end
 
 local function newEntry(_player_data, _checksum, num_peer_checks, in_guild, source)
@@ -546,14 +500,15 @@ local function newEntry(_player_data, _checksum, num_peer_checks, in_guild, sour
 	-- Check ALL existing entries for this player name for near-duplicate deaths.
 	-- The old approach only checked the single latest entry via deathlog_data_map,
 	-- which missed duplicates when the latest entry was a different (newer) death.
-	local existing_checksums = name_index[realmName][player_name]
+	local indexed_name = indexName(player_name)
+	local existing_checksums = name_index[realmName][indexed_name]
 	if existing_checksums then
 		for cs, _ in pairs(existing_checksums) do
 			local entry = deathlog_data[realmName][cs]
 			if entry then
 				local effective_level = math.max(tonumber(_player_data["level"]) or 0, tonumber(entry["level"]) or 0)
 				local time_diff = math.abs(current_time - (entry["date"] or 0))
-				if time_diff <= DeathNotificationLib.GetDedupWindow(effective_level) and not Deathlog_isOtherPlayer(entry, _player_data) then
+				if time_diff <= DeathNotificationLib.GetDedupWindow(effective_level) and not DeathNotificationLib.IsOtherPlayer(entry, _player_data) then
 					local existing_quality = DeathNotificationLib.EntryQuality(entry)
 					local new_quality = DeathNotificationLib.EntryQuality(_player_data)
 
@@ -564,19 +519,10 @@ local function newEntry(_player_data, _checksum, num_peer_checks, in_guild, sour
 						existing_checksums[cs] = nil
 						Deathlog_forgetEntryOrigin(realmName, cs)
 						break
-					elseif new_quality < existing_quality then
-						-- Existing is better - merge new data into existing, skip
-						local merged = DeathNotificationLib.MergeEntries(entry, _player_data)
-						deathlog_data[realmName][cs] = merged
-						-- Merged rows keep the original key, so attribute the live
-						-- sender to that key rather than the incoming checksum.
-						Deathlog_recordEntryOrigin(realmName, settleKey(realmName, cs, merged), _checksum, source)
-						return
 					else
-						-- Equal quality - merge into existing, skip
-						local merged = DeathNotificationLib.MergeEntries(entry, _player_data)
-						deathlog_data[realmName][cs] = merged
-						Deathlog_recordEntryOrigin(realmName, settleKey(realmName, cs, merged), _checksum, source)
+						-- Keep the existing key and attribute the live sender to it.
+						deathlog_data[realmName][cs] = DeathNotificationLib.MergeEntries(entry, _player_data)
+						Deathlog_recordEntryOrigin(realmName, cs, _checksum, source)
 						return
 					end
 				end
@@ -587,17 +533,18 @@ local function newEntry(_player_data, _checksum, num_peer_checks, in_guild, sour
 		end
 	end
 
-	local modified_checksum = (DeathNotificationLib.EntryKey or DeathNotificationLib.Fletcher16)(_player_data)
+	local modified_checksum = DeathNotificationLib.EntryKey(_player_data)
 
 	if Deathlog_IS_FOREVER and not makeRoomForEntry(realmName, modified_checksum, _player_data) then return end
 
 	deathlog_data[realmName][modified_checksum] = _player_data
 
 	-- Maintain name index
-	if not name_index[realmName][player_name] then
-		name_index[realmName][player_name] = {}
+	if not existing_checksums then
+		existing_checksums = {}
+		name_index[realmName][indexed_name] = existing_checksums
 	end
-	name_index[realmName][player_name][modified_checksum] = true
+	existing_checksums[modified_checksum] = true
 
 	Deathlog_recordEntryOrigin(realmName, modified_checksum, _checksum, source)
 
@@ -607,7 +554,11 @@ local function newEntry(_player_data, _checksum, num_peer_checks, in_guild, sour
 		Deathlog_widget_minilog_createEntry(_player_data)
 	end
 
-	deathlog_data_map[realmName][player_name] = modified_checksum
+	-- Forever uses the in-memory name index for queries and sync. Avoid saving
+	-- the full name twice more in a name-to-checksum table.
+	if not Deathlog_IS_FOREVER then
+		deathlog_data_map[realmName][player_name] = modified_checksum
+	end
 
 	source = source or SOURCE.UNKNOWN
 	local counts = Deathlog_EntryCounts()
@@ -636,13 +587,11 @@ local function dedupRealm(realmName, entries)
 		local n = entry["name"]
 		if n then
 			if not by_name[n] then by_name[n] = {} end
-			local extra = Deathlog_IS_FOREVER and entry["extra_data"]
 			by_name[n][#by_name[n] + 1] = {
 				cs = cs,
 				date = tonumber(entry["date"]) or 0,
 				level = tonumber(entry["level"]) or 0,
 				quality = DeathNotificationLib.EntryQuality(entry),
-				sn = type(extra) == "table" and extra["sn"] or nil,
 				class = Deathlog_IS_FOREVER and entry["class_id"] or nil,
 				race = Deathlog_IS_FOREVER and entry["race_id"] or nil,
 			}
@@ -662,9 +611,7 @@ local function dedupRealm(realmName, entries)
 					local effective_level = math.max(entry_list[i].level, entry_list[j].level)
 					local time_diff = math.abs(entry_list[j].date - entry_list[i].date)
 					local a, b = entry_list[i], entry_list[j]
-					-- A different Forever surname, class or race is another player.
-					local same = (a.sn == nil or b.sn == nil or a.sn == b.sn)
-						and (a.class == nil or b.class == nil or a.class == b.class)
+					local same = (a.class == nil or b.class == nil or a.class == b.class)
 						and (a.race == nil or b.race == nil or a.race == b.race)
 					if time_diff <= DeathNotificationLib.GetDedupWindow(effective_level) and same then
 						-- Near-duplicate: keep the higher quality entry, merge data
@@ -681,8 +628,6 @@ local function dedupRealm(realmName, entries)
 							local merged = DeathNotificationLib.MergeEntries(keep_entry, remove_entry)
 							entries[keep.cs] = merged
 							if Deathlog_IS_FOREVER then
-								local map = deathlog_data_map[realmName]
-								if type(map) == "table" and map[player_name] == remove.cs then map[player_name] = keep.cs end
 								local origins = deathlog_entry_origin[realmName]
 								if type(origins) == "table" then
 									origins[keep.cs] = origins[keep.cs] or origins[remove.cs]
@@ -690,10 +635,10 @@ local function dedupRealm(realmName, entries)
 								end
 							end
 							entries[remove.cs] = nil
-							keep.sn, keep.class, keep.race = keep.sn or remove.sn, keep.class or remove.class, keep.race or remove.race
+							keep.class, keep.race = keep.class or remove.class, keep.race or remove.race
 							-- Update name_index if it exists
-							if name_index[realmName] and name_index[realmName][player_name] then
-								name_index[realmName][player_name][remove.cs] = nil
+							if name_index[realmName] and name_index[realmName][indexName(player_name)] then
+								name_index[realmName][indexName(player_name)][remove.cs] = nil
 							end
 							total_removed = total_removed + 1
 						end
@@ -742,26 +687,6 @@ end
 
 local deathlog_initialized = false
 
-local function deathlog_watchlistIconProvider(playerName)
-	if type(playerName) ~= "string" then return nil end
-	if type(deathlog_watchlist_entries) ~= "table" then return nil end
-	local watch = deathlog_watchlist_entries[playerName]
-	if Deathlog_IS_FOREVER and watch == nil then
-		local probe = { name = Deathlog_broadcastName(playerName), extra_data = { sn = playerName:match("^%S+ (.+)$") } }
-		for watched, entry in pairs(deathlog_watchlist_entries) do
-			if Deathlog_entryMatchesName(probe, watched) then
-				watch = entry
-				break
-			end
-		end
-	end
-	if type(watch) ~= "table" then return nil end
-	if type(watch.Icon) ~= "string" or watch.Icon == "" then return nil end
-	return watch.Icon
-end
-
-local has_shipped_stats = (DeathlogDataCopy.PRECOMPUTED_GENERAL_STATS and DeathlogDataCopy.PRECOMPUTED_LOG_NORMAL_PARAMS and DeathlogDataCopy.PRECOMPUTED_LOG_NORMAL_PARAMS_BY_CAUSE and DeathlogDataCopy.PRECOMPUTED_KAPLAN_MEIER and DeathlogDataCopy.PRECOMPUTED_KAPLAN_MEIER_BY_CAUSE and DeathlogDataCopy.PRECOMPUTED_MOST_DEADLY_BY_ZONE and DeathlogDataCopy.PRECOMPUTED_CAUSE_STATS and DeathlogDataCopy.PRECOMPUTED_PURGES) and true or false
-local has_shipped_heatmaps = (DeathNotificationLibDataCopy.HEATMAP_INTENSITY and DeathNotificationLibDataCopy.HEATMAP_INTENSITY_BY_CAUSE and DeathNotificationLibDataCopy.HEATMAP_CREATURE_SUBSET) and true or false
 local precompute_running = false
 
 ---@param keep (fun(entry: table): boolean)|nil
@@ -815,6 +740,7 @@ end
 ---@param force boolean rebuild the local statistics even when their cache key still matches
 local function buildPrecomputeSteps(force)
 	local version = GetAddOnMetadata("Deathlog", "Version")
+	local has_shipped_stats, has_shipped_heatmaps = Deathlog_HasShippedStats(), Deathlog_HasShippedHeatmaps()
 	local precompute_steps = {}
 	local local_data, cache_key
 	if not (has_shipped_stats and has_shipped_heatmaps) then
@@ -832,8 +758,9 @@ local function buildPrecomputeSteps(force)
 		deathlog_precomputed.PRECOMPUTED_CAUSE_STATS = nil
 		deathlog_precomputed.PRECOMPUTED_PURGES = nil
 	else
-		if force or not (cache_key == deathlog_precomputed.DD_VERSION and deathlog_precomputed.PRECOMPUTED_GENERAL_STATS and deathlog_precomputed.PRECOMPUTED_LOG_NORMAL_PARAMS and deathlog_precomputed.PRECOMPUTED_LOG_NORMAL_PARAMS_BY_CAUSE and deathlog_precomputed.PRECOMPUTED_KAPLAN_MEIER and deathlog_precomputed.PRECOMPUTED_KAPLAN_MEIER_BY_CAUSE and deathlog_precomputed.PRECOMPUTED_MOST_DEADLY_BY_ZONE and deathlog_precomputed.PRECOMPUTED_CAUSE_STATS and deathlog_precomputed.PRECOMPUTED_PURGES) then
-			deathlog_precomputed.DD_VERSION = cache_key
+		local stats_key = cache_key .. ":ranks2"
+		if force or not (stats_key == deathlog_precomputed.DD_VERSION and deathlog_precomputed.PRECOMPUTED_GENERAL_STATS and deathlog_precomputed.PRECOMPUTED_LOG_NORMAL_PARAMS and deathlog_precomputed.PRECOMPUTED_LOG_NORMAL_PARAMS_BY_CAUSE and deathlog_precomputed.PRECOMPUTED_KAPLAN_MEIER and deathlog_precomputed.PRECOMPUTED_KAPLAN_MEIER_BY_CAUSE and deathlog_precomputed.PRECOMPUTED_MOST_DEADLY_BY_ZONE and deathlog_precomputed.PRECOMPUTED_CAUSE_STATS and deathlog_precomputed.PRECOMPUTED_PURGES) then
+			deathlog_precomputed.DD_VERSION = stats_key
 			precompute_steps[#precompute_steps + 1] = function() deathlog_precomputed.PRECOMPUTED_GENERAL_STATS = Deathlog_calculate_statistics(local_data) end
 			precompute_steps[#precompute_steps + 1] = function() deathlog_precomputed.PRECOMPUTED_LOG_NORMAL_PARAMS = Deathlog_calculateLogNormalParameters(local_data) end
 			precompute_steps[#precompute_steps + 1] = function() deathlog_precomputed.PRECOMPUTED_LOG_NORMAL_PARAMS_BY_CAUSE = Deathlog_calculateLogNormalParametersByCause(local_data) end
@@ -925,6 +852,17 @@ local function runPrecompute(steps, done)
 	resumePrecompute()
 end
 
+local function realmTables(realmName)
+	deathlog_data[realmName] = deathlog_data[realmName] or {}
+	deathlog_data_map[realmName] = deathlog_data_map[realmName] or {}
+	deathlog_purged[realmName] = deathlog_purged[realmName] or {}
+	return deathlog_data[realmName], deathlog_data_map[realmName]
+end
+
+local function hardcoreDatabase()
+	return realmTables(Deathlog_realmKey())
+end
+
 local function handleEvent(self, event, ...)
 	if event == "ADDON_LOADED" then
 		local loaded_addon = ...
@@ -946,7 +884,7 @@ local function handleEvent(self, event, ...)
 				deathlog_settings["legacy_messages"] = nil
 				deathlog_settings["legacy_messages_reset"] = 1
 			end
-			-- "" waits for PLAYER_ENTERING_WORLD, where the Hardcore suffix of the key is settled.
+			-- "" waits for PLAYER_ENTERING_WORLD, where the region of the key is settled.
 			if Deathlog_IS_FOREVER and not settings_load_failed then
 				Deathlog_migrateForeverRealms()
 			end
@@ -973,8 +911,12 @@ local function handleEvent(self, event, ...)
 			C_Timer.After(5, showLoadFailedWarning)
 		end
 
-		-- Write project id into settings
 		deathlog_settings["wow_project_id"] = WOW_PROJECT_ID
+		-- A copied PTR archive must stay marked even if opened on live.
+		if (type(IsPublicTestClient) == "function" and IsPublicTestClient() == true)
+			or (type(IsTestBuild) == "function" and IsTestBuild() == true) then
+			deathlog_settings["is_ptr"] = true
+		end
 
 		-- Deathlog owns the death alert UI. Other addons also attach to DNL with
 		-- their own settings table (e.g. Deathmap Live Tracker, for addonless
@@ -994,22 +936,11 @@ local function handleEvent(self, event, ...)
 			return deathlog_isFilteredEntry(player_data)
 		end
 
-		-- Ensure realm sub-tables exist so AttachAddon receives valid table
-		-- references (not nil) that remain in sync with newEntry.
 		local realmName = Deathlog_realmKey()
-		if deathlog_data[realmName] == nil then
-			deathlog_data[realmName] = {}
-		end
-		if deathlog_data_map[realmName] == nil then
-			deathlog_data_map[realmName] = {}
-		end
-		if deathlog_purged[realmName] == nil then
-			deathlog_purged[realmName] = {}
-		end
+		realmTables(realmName)
 
 		-- One-time dedup cleanup of existing data (runs before stats/widgets)
 		deathlog_runDedupCleanup()
-		foreverOwnKeys(realmName)
 
 		local version = GetAddOnMetadata("Deathlog", "Version")
 		DeathNotificationLib.AttachAddon({
@@ -1017,13 +948,17 @@ local function handleEvent(self, event, ...)
 			tag              = "DLG",
 			isUnitTracked    = Deathlog_isUnitTracked,
 			isUnitRecordedLocally = Deathlog_isUnitRecordedLocally,
-			watchlistIconProvider = deathlog_watchlistIconProvider,
+			findEntryByName  = Deathlog_findEntryByName,
+			watchlistIconProvider = Deathlog_watchlistIcon,
 			syncWindowDays   = Deathlog_archiveSyncWindow,
 			settings         = deathlog_settings,
 			db               = deathlog_data[realmName],
 			db_map           = deathlog_data_map[realmName],
+			hardcoreDatabase = Deathlog_IS_FOREVER and not realmName:match(" HC$") and hardcoreDatabase or nil,
 			dev_data         = deathlog_dev_data,
 			addon_version    = version,
+			char_state       = deathlog_char_state,
+			currentRegion    = Deathlog_IS_FOREVER and Deathlog_liveRegion or nil,
 		})
 		DeathNotificationLib.HookOnNewAddonEntry("Deathlog", newEntry)
 		DeathNotificationLib.HookOnSelfDeath(Deathlog_noteOwnDeath)
@@ -1078,33 +1013,60 @@ local function printVersions()
 		return tostring(runtimeVersion) == toc or formatVersion(runtimeVersion) == toc
 	end
 
-	local embeds = ", " .. (GetAddOnMetadata("Deathlog", "X-Embeds") or "") .. ","
+	local getInfo = C_AddOns and C_AddOns.GetAddOnInfo or GetAddOnInfo
+	local embeds = {}
+	for name in (GetAddOnMetadata("Deathlog", "X-Embeds") or ""):gmatch("[^,%s]+") do
+		embeds[name] = true
+	end
 	local function printCompanion(label, name, lib)
 		local runtimeVersion = type(lib) == "table" and lib.VERSION or nil
 		local version = metaVersion(name)
-		local standaloneLoaded = version and isLoaded and isLoaded(name)
-		local embedded = embeds:find(", " .. name .. ",", 1, true) ~= nil
-		if runtimeVersion then
-			local note = ""
-			if standaloneLoaded and isSameVersion(runtimeVersion, version) then
-				note = " |cff999999(standalone)|r"
-			elseif standaloneLoaded and not lib.Shutdown then
-				-- Copies from before the handover have no Shutdown and cannot be replaced.
-				note = " |cff999999(another addon's older copy; standalone " .. formatVersion(tonumber(version) or version) .. " inactive)|r"
-			elseif standaloneLoaded then
-				note = " |cff999999(" .. (embedded and "embedded in Deathlog" or "another addon's copy") .. "; standalone " .. formatVersion(tonumber(version) or version) .. " superseded)|r"
-			elseif not lib.Shutdown then
-				note = " |cff999999(another addon's older copy)|r"
-			elseif embedded then
-				note = " |cff999999(embedded in Deathlog)|r"
-			end
-			DEFAULT_CHAT_FRAME:AddMessage("  " .. label .. ": |cffffffff" .. formatVersion(runtimeVersion) .. "|r" .. note)
-		elseif version then
-			DEFAULT_CHAT_FRAME:AddMessage("  " .. label .. ": |cffffffff" .. formatVersion(tonumber(version) or version) .. "|r |cff999999(installed, disabled)|r")
+		local standaloneLoaded = isLoaded and isLoaded(name)
+		local installed, reason
+		if getInfo then
+			local addon, _, _, _, why = getInfo(name)
+			installed, reason = addon, why
 		end
+		local embedded = embeds[name]
+		local status
+		if runtimeVersion then
+			local origin = type(lib) == "table" and lib.origin
+			local same = standaloneLoaded and isSameVersion(runtimeVersion, version)
+			local standalone = origin == name
+			if standalone then
+				status = Deathlog_L.version_standalone
+			elseif origin == "Deathlog" then
+				status = embedded and string.format(Deathlog_L.version_embedded, "Deathlog") or Deathlog_L.version_development
+			elseif origin then
+				status = string.format(Deathlog_L.version_embedded, origin)
+			else
+				status = Deathlog_L.version_unknown_source
+			end
+			if not standalone and version and (origin or not same) then
+				local state = standaloneLoaded and Deathlog_L.version_superseded
+					or reason == "DISABLED" and Deathlog_L.version_standalone_disabled or Deathlog_L.version_standalone_waiting
+				status = string.format(state, status, formatVersion(tonumber(version) or version))
+			end
+		elseif standaloneLoaded then
+			status = Deathlog_L.version_unavailable
+		elseif reason == "DISABLED" then
+			status = Deathlog_L.version_disabled
+		elseif reason == "DEMAND_LOADED" then
+			status = Deathlog_L.version_lazy
+		elseif installed or version or embedded then
+			status = Deathlog_L.version_waiting
+		else
+			DEFAULT_CHAT_FRAME:AddMessage(string.format(Deathlog_L.version_missing, label))
+			return
+		end
+		local shown = version or Deathlog_L.version_unknown
+		if runtimeVersion then
+			shown = runtimeVersion
+		end
+		DEFAULT_CHAT_FRAME:AddMessage("  " .. label .. ": |cffffffff" .. formatVersion(tonumber(shown) or shown) .. "|r |cff999999(" .. status .. ")|r")
 	end
 
-	DEFAULT_CHAT_FRAME:AddMessage("|cffffd200Deathlog versions|r")
+	DEFAULT_CHAT_FRAME:AddMessage("|cffffd200Deathlog:|r " .. Deathlog_L.version_heading)
 
 	local mainVersion = metaVersion("Deathlog") or "unknown"
 	DEFAULT_CHAT_FRAME:AddMessage("  Deathlog: |cffffffff" .. mainVersion .. "|r")
@@ -1129,7 +1091,7 @@ end
 Deathlog_PrintVersions = printVersions
 
 local function recomputeLocalStats()
-	if has_shipped_stats and has_shipped_heatmaps then
+	if Deathlog_HasShippedStats() and Deathlog_HasShippedHeatmaps() then
 		DEFAULT_CHAT_FRAME:AddMessage("|cffffd200Deathlog:|r statistics and heatmaps come from the bundled data, so there is nothing to recompute.")
 		return
 	end
@@ -1241,6 +1203,7 @@ local options = {
 		},
 		accept_legacy_messages = {
 			type = "toggle",
+			hidden = Deathlog_IS_FOREVER,
 			name = "Accept legacy protocol messages",
 			desc = "Off by default. When enabled, death messages from older addon versions (v0–v2 protocol) are accepted. When disabled, only current (v3) protocol messages are processed. Like peer reports, this setting is shared with other addons that use DeathNotificationLib.",
 			width = 1.5,
@@ -1255,7 +1218,7 @@ local options = {
 		show_addonless_deaths = {
 			type = "toggle",
 			name = "Allow addonless death logging",
-			desc = "When enabled, deaths received from Blizzard's HardcoreDeaths channel are converted into Deathlog entries. These entries have less detail (no race, class, or precise location) since the dying player isn't running the addon. Disable this if you only want full-quality addon-reported deaths in your log.",
+			desc = "Include Blizzard death announcements even when the player's race and class are unknown. These entries may lack precise locations.",
 			width = 1.3,
 			order = 30,
 			get = function()

@@ -30,6 +30,16 @@ local NO_CHANGELOG_VERSIONS = {
 local CHANGELOG_CONTENT = [[
 |cFFFFD700Deathlog Changelog|r
 
+|cFF00FF00[0.7.4] - 2026-12-28|r
+
+|cFFFFFFFFWoW Forever|r
+- Logs, nearby death alerts, watch lists and Deathmap links now use full names.
+- Blizzard announcements retain recognized races and classes.
+- Added thousands of creature portraits, corrected names and skipped invisible or missing models.
+- During chat lockdown, your death report waits through reloads and relogs until chat reopens.
+- Death reports without a surname are ignored so a watch list never flags someone who shares the same first name.
+- Supports WoW Forever 1.60.2 and keeps deaths in the Hardcore log when detection is delayed.
+
 |cFF00FF00[0.7.3] - 2026-12-09|r
 
 |cFFFFFFFFWoW Forever|r
@@ -326,12 +336,13 @@ end
 local function showChangelog()
 	if changelog_frame then
 		changelog_frame:Show()
+		deathlog_settings["last_seen_version"] = CURRENT_VERSION
 		return
 	end
 
 	changelog_frame = AceGUI:Create("Frame") ---@type AceGUIFrame
-	changelog_frame:SetTitle("Deathlog - What's New")
-	changelog_frame:SetStatusText("Version " .. CURRENT_VERSION .. "  |  discord.gg/TrJFGcah7z (click to copy)")
+	changelog_frame:SetTitle(Deathlog_L.changelog_title)
+	changelog_frame:SetStatusText(string.format(Deathlog_L.changelog_version, CURRENT_VERSION, "discord.gg/TrJFGcah7z"))
 	changelog_frame:SetLayout("Fill")
 	changelog_frame:SetWidth(500)
 	changelog_frame:SetHeight(450)
@@ -361,23 +372,25 @@ local function showChangelog()
 
 	-- Add "Don't show again for this version" checkbox at the bottom
 	local checkbox = AceGUI:Create("CheckBox") ---@type AceGUICheckBox
-	checkbox:SetLabel("Don't show this changelog again")
-	checkbox:SetValue(false)
+	checkbox:SetLabel(Deathlog_L.changelog_dismiss)
+	checkbox:SetValue(deathlog_settings["last_changelog_version"] == CURRENT_VERSION)
 	checkbox:SetCallback("OnValueChanged", function(widget, event, value)
 		if value then
 			deathlog_settings["last_changelog_version"] = CURRENT_VERSION
+		elseif deathlog_settings["last_changelog_version"] == CURRENT_VERSION then
+			deathlog_settings["last_changelog_version"] = nil
 		end
 	end)
 	scrollFrame:AddChild(checkbox)
+	deathlog_settings["last_seen_version"] = CURRENT_VERSION
 end
 
 --- Checks if we should show the changelog (version upgrade detected)
+local waiting
 local function checkShowChangelog()
+	if waiting then return end
 	local last_version = deathlog_settings["last_seen_version"]
 	local last_changelog_version = deathlog_settings["last_changelog_version"]
-
-	-- Always update to current version
-	deathlog_settings["last_seen_version"] = CURRENT_VERSION
 
 	-- Detect existing user: they have settings but no last_seen_version (pre-0.4.4 user)
 	local is_existing_user = false
@@ -401,13 +414,21 @@ local function checkShowChangelog()
 		-- open world is intrusive, especially in Hardcore, so defer and retry
 		-- until the player is resting.
 		local function showWhenResting()
-			if InCombatLockdown() or not IsResting() then
+			if deathlog_settings["last_seen_version"] == CURRENT_VERSION or deathlog_settings["last_changelog_version"] == CURRENT_VERSION then
+				waiting = nil
+				return
+			end
+			if InCombatLockdown() or not IsResting() or Deathlog_IsAnyNoticeShown() then
 				C_Timer.After(5, showWhenResting)
 				return
 			end
+			waiting = nil
 			showChangelog()
 		end
+		waiting = true
 		C_Timer.After(3, showWhenResting)
+	else
+		deathlog_settings["last_seen_version"] = CURRENT_VERSION
 	end
 end
 

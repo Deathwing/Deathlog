@@ -1,4 +1,4 @@
-## Interface: 20506, 16001, 11509
+## Interface: 20506, 16002, 16001, 11509
 ## Title: Deathlog
 ## Notes: Hardcore death log, statistics and heatmaps for Classic Era, Burning Crusade Anniversary and World of Warcraft: Forever. Normal characters keep a personal log of their own deaths and, on Classic Era and Burning Crusade Anniversary, see the Hardcore statistics.
 ## IconTexture: Interface\AddOns\Deathlog\Media\logo.png
@@ -6,7 +6,7 @@
 ## X-License: GNU GPL3
 ## X-Category: Leveling,Guild
 ## Category: Hardcore
-## Version: 0.7.3
+## Version: 0.7.4
 ## X-Website: https://github.com/Deathwing/Deathlog
 ## X-Repository: https://github.com/Deathwing/Deathlog
 ## X-Curse-Project-ID: 1711471
@@ -19,7 +19,7 @@
 
 ## DefaultState: enabled
 ## SavedVariables: deathlog_settings, deathlog_data, deathlog_data_map, deathlog_watchlist_entries, deathlog_record_econ_stats, deathlog_entry_counts, deathlog_purged, deathlog_precomputed, deathlog_entry_origin, deathlog_ignored_senders, deathlog_hidden_names, deathlog_archive, deathlog_personal_data
-## SavedVariablesPerCharacter: deathlog_char_data, deathlog_settings_backup
+## SavedVariablesPerCharacter: deathlog_char_data, deathlog_settings_backup, deathlog_char_state
 # EMBED_PACKAGE ProfanityLibData
 # REMOVE_NEXT_LINE
 Libs/ProfanityLib/Data/ProfanityLibData.xml
@@ -71,6 +71,7 @@ Localization/strings_it.lua
 Localization/strings_ko.lua
 Localization/strings_pt.lua
 Localization/strings_ru.lua
+Localization/strings_tw.lua
 Localization/localization.lua
 
 embeds.xml

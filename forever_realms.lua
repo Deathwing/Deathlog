@@ -21,15 +21,21 @@ along with the Deathlog AddOn. If not, see <http://www.gnu.org/licenses/>.
 if not Deathlog_IS_FOREVER then return end
 
 local CHUNK_SIZE = 500
-local REALM_TABLES = { "deathlog_data", "deathlog_data_map", "deathlog_entry_counts", "deathlog_purged", "deathlog_entry_origin" }
+local REALM_TABLES = { "deathlog_data", "deathlog_entry_counts", "deathlog_purged", "deathlog_entry_origin" }
 
 ---@param key string
----@return string|nil region  "US", or "?" for an unknown region; nil for a Classic realm
+---@return string|nil region  of an old "CAMWOW US1 Realm 2 PvP" realm
+local function oldRegion(key)
+	return Deathlog_foreverRegionCode(key:match("^CAMWOW (%u+)%d"))
+end
+
+---@param key string
+---@return string|nil region  "US", "OCE", or "?" for an unknown region; nil for a Classic realm
 local function regionOf(key)
-	local old = key:match("^CAMWOW (%u%u)%d")
+	local old = oldRegion(key)
 	if old then return old end
 	local region, rest = key:match("^CAMWOW (%S+)(.*)$")
-	if region and (rest == "" or rest == " HC") and (region == "?" or region:match("^%u%u$")) then
+	if region and (rest == "" or rest == " HC") and (region == "?" or Deathlog_foreverRegionCode(region)) then
 		return region
 	end
 end
@@ -41,7 +47,7 @@ end
 function Deathlog_foreverKeyOf(key, blank)
 	if key == "" then return blank end
 	if type(key) ~= "string" then return nil end
-	local old = key:match("^CAMWOW (%u%u)%d")
+	local old = oldRegion(key)
 	if old then return "CAMWOW " .. old end
 	if regionOf(key) then return key end
 end
@@ -135,16 +141,7 @@ local function appendArchived(target, rows)
 	end
 end
 
-local function surname(row)
-	local extra = row["extra_data"]
-	return type(extra) == "table" and extra["sn"] or nil
-end
-
-local function differ(a, b)
-	return a ~= nil and b ~= nil and a ~= b
-end
-
---- Same checksum within the dedup window is one death, merged as newEntry does, unless surname, class or race differ; otherwise the newer stays live and the older is archived.
+--- Merge matching deaths and keep the newer one live if the same key was reused.
 ---@return table|nil left  rows that could not move
 ---@return boolean changed
 local function mergeData(key, target, replaced)
@@ -167,7 +164,7 @@ local function mergeData(key, target, replaced)
 		else
 			local level = math.max(tonumber(row["level"]) or 0, tonumber(have["level"]) or 0)
 			local d_row, d_have = tonumber(row["date"]) or 0, tonumber(have["date"]) or 0
-			local other = differ(surname(row), surname(have)) or differ(row["class_id"], have["class_id"]) or differ(row["race_id"], have["race_id"])
+			local other = DeathNotificationLib.IsOtherPlayer(row, have)
 			if not other and math.abs(d_row - d_have) <= DeathNotificationLib.GetDedupWindow(level) then
 				if DeathNotificationLib.EntryQuality(row) > DeathNotificationLib.EntryQuality(have) then
 					put[cs] = DeathNotificationLib.MergeEntries(row, have)
@@ -202,24 +199,6 @@ local function mergeData(key, target, replaced)
 		dst[cs] = row
 	end
 	return left, changed
-end
-
-local function mergeMap(src, dst, data)
-	local changed = false
-	for name, cs in pairs(src) do
-		local have = dst[name]
-		if have == nil then
-			dst[name] = cs
-			changed = true
-		elseif have ~= cs then
-			local a, b = data and data[have], data and data[cs]
-			if type(b) == "table" and (type(a) ~= "table" or (tonumber(b["date"]) or 0) > (tonumber(a["date"]) or 0)) then
-				dst[name] = cs
-				changed = true
-			end
-		end
-	end
-	return changed
 end
 
 -- Every sum is taken before the first write, so an error while reading leaves dst unchanged.
@@ -320,7 +299,6 @@ function Deathlog_migrateForeverRealms(current)
 			touched = changed or left == nil
 		end
 		for _, step in ipairs({
-			{ "deathlog_data_map", function(src, dst) return mergeMap(src, dst, deathlog_data[target]) end },
 			{ "deathlog_entry_counts", mergeCounts },
 			{ "deathlog_purged", mergePurged },
 			{ "deathlog_entry_origin", function(src, dst) return mergeOrigins(src, dst, replaced) end },

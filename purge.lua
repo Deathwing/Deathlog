@@ -127,8 +127,6 @@ local total_who_queries = 0  -- actual queries sent
 --- Purge a single entry: add to purged set, remove from db + name map.
 local function purgeEntry(realmName, db, purged, cs, entry)
 	purged[cs] = true
-	-- The website filter and arrivals without surname look up "First-NNNN".
-	purged[Deathlog_firstNameKey(cs)] = true
 	db[cs] = nil
 	Deathlog_forgetEntryOrigin(realmName, cs)
 	local name = entry["name"]
@@ -139,6 +137,7 @@ end
 
 --- Strip realm suffix: "Name-Realm" → "Name"
 local function normalizeName(name)
+	if Deathlog_IS_FOREVER then return DeathNotificationLib.QueryName(name) end
 	return name and name:match("^([^-]+)") or name
 end
 

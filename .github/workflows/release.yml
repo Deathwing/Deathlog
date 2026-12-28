@@ -5,35 +5,35 @@ on:
     tags: ['v*']
 
 permissions:
-  contents: write
+  contents: read
+  actions: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
-  release:
+  build:
     runs-on: ubuntu-latest
+    outputs:
+      tooling: ${{ steps.tooling.outputs.tooling }}
     defaults:
       run:
         working-directory: playground
-    env:
-      CF_UPLOAD_TOKEN: ${{ secrets.CF_UPLOAD_TOKEN }}
-      CF_UPLOAD_TOKEN_NEW: ${{ secrets.CF_UPLOAD_TOKEN_NEW }}
-      CF_UPLOAD_TOKEN_DL: ${{ secrets.CF_UPLOAD_TOKEN_DL }}
-      WAGO_API_TOKEN: ${{ secrets.WAGO_API_TOKEN }}
-      WOWI_API_TOKEN: ${{ secrets.WOWI_API_TOKEN }}
-      DISCORD_RELEASE_WEBHOOK_URL: ${{ secrets.DISCORD_RELEASE_WEBHOOK_URL }}
-      WAGO_PROJECT_ID: rN4kPAGD
-      WOWI_ADDON_ID: '27170'
-      GH_TOKEN: ${{ github.token }}
     steps:
       - name: Checkout tagged addon
         uses: actions/checkout@v4
         with:
           submodules: recursive
+          persist-credentials: false
 
       - name: Checkout private release tooling
         uses: actions/checkout@v4
         with:
           repository: Deathwing-Studios/Deathlog-Internal
+          ref: main
           path: playground
+          persist-credentials: false
           token: ${{ secrets.INTERNAL_REPO_TOKEN }}
 
       - name: Check out the pinned shared tooling
@@ -41,101 +41,194 @@ jobs:
         with:
           token: ${{ secrets.INTERNAL_REPO_TOKEN }}
 
+      - name: Restore the verified build from the original attempt
+        id: reuse
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash shared/tools/release-artifact.sh restore
+
       - name: Set up Python
+        if: steps.reuse.outputs.reused != 'true'
         uses: actions/setup-python@v5
         with:
           python-version: '3.12'
 
       - name: Install Python dependencies
+        if: steps.reuse.outputs.reused != 'true'
         run: pip install luadata numpy surpyval joblib
 
       - name: Set up Node.js
+        if: steps.reuse.outputs.reused != 'true'
         uses: actions/setup-node@v4
         with:
           node-version: '26'
           cache: npm
           cache-dependency-path: playground/package-lock.json
 
+      - name: Ensure ZIP tools are available
+        if: steps.reuse.outputs.reused != 'true'
+        run: |
+          if ! command -v zip >/dev/null || ! command -v unzip >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y zip unzip
+          fi
+          command -v zip
+          command -v unzip
+
       - name: Install Node dependencies
+        if: steps.reuse.outputs.reused != 'true'
         run: npm ci --no-audit --no-fund
+
+      - name: Install Lua
+        if: steps.reuse.outputs.reused != 'true'
+        run: sudo apt-get update && sudo apt-get install -y lua5.4 luajit
+
+      - name: Test release tooling and addon behavior
+        if: steps.reuse.outputs.reused != 'true'
+        run: npm test
 
       - name: Verify tag matches addon version
         run: |
           set -euo pipefail
-          toc_version=$(sed -n 's/^## Version:[[:space:]]*//p' ../Deathlog.toc | head -n1)
+          toc_version=$(sed -n 's/^## Version:[[:space:]]*//p' ../Deathlog.toc | head -n1 | tr -d '\r')
           test "${toc_version#v}" = "${GITHUB_REF_NAME#v}" || {
             echo "Tag $GITHUB_REF_NAME does not match Deathlog.toc version $toc_version"
             exit 1
           }
 
       - name: Generate data and build all packages
-        run: bash deployData.sh --skip-upload
+        if: steps.reuse.outputs.reused != 'true'
+        run: bash deployData.sh --skip-upload --strict
+
+      - name: Check packages and listing README status
+        if: steps.reuse.outputs.reused != 'true'
+        run: |
+          npm run check:package
+          npm run store
 
       - name: Create checksums and release notes
+        if: steps.reuse.outputs.reused != 'true'
         run: |
           set -euo pipefail
-          (cd dist && sha256sum *.zip > SHA256SUMS)
+          git rev-parse --verify HEAD > dist/tooling-revision
+          (cd dist && sha256sum -- *.zip > SHA256SUMS)
           awk 'BEGIN { found=0 } /^## / { if (found) exit; found=1 } found' ../CHANGELOG.md > dist/release-notes.md
           test -s dist/release-notes.md || cp ../CHANGELOG.md dist/release-notes.md
 
-      - name: Publish GitHub Release
+      - name: Identify the private tooling used to build the artifact
+        id: tooling
         run: |
           set -euo pipefail
-          if gh release view "$GITHUB_REF_NAME" --repo Deathwing/Deathlog >/dev/null 2>&1; then
-            gh release edit "$GITHUB_REF_NAME" --repo Deathwing/Deathlog --title "$GITHUB_REF_NAME" --notes-file dist/release-notes.md
-            gh release upload "$GITHUB_REF_NAME" --repo Deathwing/Deathlog --clobber dist/*.zip dist/SHA256SUMS
-          else
-            gh release create "$GITHUB_REF_NAME" --repo Deathwing/Deathlog --title "$GITHUB_REF_NAME" --notes-file dist/release-notes.md dist/*.zip dist/SHA256SUMS
-          fi
+          revision="$(cat dist/tooling-revision)"
+          [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
+          echo "tooling=$revision" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v4
+        if: steps.reuse.outputs.reused != 'true'
+        with:
+          name: release-build
+          path: playground/dist/
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    permissions:
+      contents: write
+      actions: read
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: playground
+    steps:
+      - name: Check out the private tooling used for this build
+        uses: actions/checkout@v4
+        with:
+          repository: Deathwing-Studios/Deathlog-Internal
+          ref: ${{ needs.build.outputs.tooling }}
+          path: playground
+          persist-credentials: false
+          token: ${{ secrets.INTERNAL_REPO_TOKEN }}
+
+      - name: Check out the pinned shared tooling
+        uses: ./playground/.github/actions/shared-tooling
+        with:
+          token: ${{ secrets.INTERNAL_REPO_TOKEN }}
+
+      - name: Download the verified build from this run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name release-build --dir dist
+
+      - name: Verify the archives and both tooling revisions
+        run: bash shared/tools/release-artifact.sh verify
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '26'
+
+      - name: Install publisher dependencies
+        run: npm ci --omit=dev --ignore-scripts --no-audit --no-fund
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash shared/tools/release-artifact.sh publish-github
+
+      - name: Fetch current release state
+        id: release-state
+        env:
+          INTERNAL_REPO_TOKEN: ${{ secrets.INTERNAL_REPO_TOKEN }}
+        run: bash shared/tools/release-artifact.sh refresh-state
 
       - name: Publish split packages to CurseForge
         id: curseforge
+        env:
+          CF_UPLOAD_TOKEN_NEW: ${{ secrets.CF_UPLOAD_TOKEN_NEW }}
         continue-on-error: true
         run: |
-          if [[ -z "$CF_UPLOAD_TOKEN" ]]; then echo "CF_UPLOAD_TOKEN not configured; skipping."; exit 0; fi
+          if [[ -z "$CF_UPLOAD_TOKEN_NEW" ]]; then echo "CurseForge publisher is not configured. Skipping upload."; exit 0; fi
           node shared/upload.js upload --release --record-data --only Deathlog,DeathlogData,DeathNotificationLib,DeathNotificationLibData,ProfanityLib,ProfanityLibData
+          echo "published=true" >> "$GITHUB_OUTPUT"
 
       - name: Publish bundled package to Wago
         id: wago
+        env:
+          WAGO_PROJECT_ID: rN4kPAGD
+          INTERNAL_REPO_TOKEN: ${{ secrets.INTERNAL_REPO_TOKEN }}
+          WAGO_API_TOKEN: ${{ secrets.WAGO_API_TOKEN }}
         continue-on-error: true
         run: |
           if [[ -z "$WAGO_API_TOKEN" ]]; then echo "WAGO_API_TOKEN not configured; skipping."; exit 0; fi
-          node shared/publish-wago.js --project-id "$WAGO_PROJECT_ID" --zip dist/Deathlog_Bundled.zip --toc ../Deathlog.toc --label "$GITHUB_REF_NAME" --changelog dist/release-notes.md
+          bash shared/tools/release-artifact.sh publish-marketplace wago "$WAGO_PROJECT_ID" dist/Deathlog_Bundled.zip \
+            node shared/publish-wago.js --project-id "$WAGO_PROJECT_ID" --zip dist/Deathlog_Bundled.zip --toc dist/Deathlog/Deathlog.toc --label "$GITHUB_REF_NAME" --changelog dist/release-notes.md
 
       - name: Publish bundled package to WoWInterface
         id: wowinterface
+        env:
+          WOWI_ADDON_ID: '27170'
+          INTERNAL_REPO_TOKEN: ${{ secrets.INTERNAL_REPO_TOKEN }}
+          WOWI_API_TOKEN: ${{ secrets.WOWI_API_TOKEN }}
         continue-on-error: true
         run: |
           if [[ -z "$WOWI_API_TOKEN" ]]; then echo "WOWI_API_TOKEN not configured; skipping."; exit 0; fi
-          node shared/publish-wowi.js --addon-id "$WOWI_ADDON_ID" --zip dist/Deathlog_Bundled.zip --toc ../Deathlog.toc --version "$GITHUB_REF_NAME" --changelog dist/release-notes.md
+          bash shared/tools/release-artifact.sh publish-marketplace wowinterface "$WOWI_ADDON_ID" dist/Deathlog_Bundled.zip \
+            node shared/publish-wowi.js --addon-id "$WOWI_ADDON_ID" --zip dist/Deathlog_Bundled.zip --toc dist/Deathlog/Deathlog.toc --version "$GITHUB_REF_NAME" --changelog dist/release-notes.md
 
       - name: Notify Discord
+        if: steps.curseforge.outputs.published == 'true' && steps.wago.outputs.published == 'true' && steps.wowinterface.outputs.published == 'true'
         id: discord
+        env:
+          DISCORD_RELEASE_WEBHOOK_URL: ${{ secrets.DISCORD_RELEASE_WEBHOOK_URL }}
         continue-on-error: true
         run: |
           if [[ -z "$DISCORD_RELEASE_WEBHOOK_URL" ]]; then echo "DISCORD_RELEASE_WEBHOOK_URL not configured; skipping."; exit 0; fi
           node shared/upload.js discord-release
 
       - name: Persist release state
-        # shared/upload.js records which version+changelog was last announced per package
-        # in release-state/discord-release-state.json so unchanged sub-addons (e.g.
-        # DeathNotificationLib) aren't re-announced every release. The playground
-        # checkout is fresh each run, so commit the updated state back to the
-        # Deathlog-Internal repo (checked out here with write access) to persist it.
-        if: steps.discord.outcome == 'success' || steps.curseforge.outcome == 'success'
-        continue-on-error: true
-        run: |
-          set -euo pipefail
-          state_files=(release-state/discord-release-state.json release-state/nightly-data-state.json)
-          if [[ -z "$(git status --porcelain "${state_files[@]}")" ]]; then
-            echo "Release state unchanged; nothing to commit."
-            exit 0
-          fi
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add "${state_files[@]}"
-          git commit -m "chore: update release state for ${GITHUB_REF_NAME}"
-          git push origin HEAD:main
+        if: always() && steps.release-state.outcome == 'success'
+        env:
+          INTERNAL_REPO_TOKEN: ${{ secrets.INTERNAL_REPO_TOKEN }}
+        run: bash shared/tools/release-artifact.sh persist-state
 
       - name: Verify platform uploads
         if: always()

@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.2
+
+- `DeathlogData.origin` names the addon whose copy of the data is running.
+- Loads on WoW Forever 1.60.2.
+
 ## 1.0.1
 
 - When more than one copy is installed, the newest installed copy is used. Copies from before this release cannot be taken over and stay in use until they are updated.

@@ -206,8 +206,6 @@ Deathlog_archiveDecode = decode
 local paused = false
 local live_count = nil
 local archived_keys = {}
--- Forever: realm -> "First-NNNN" of rolled-over "First Surname-NNNN" keys, matched by arrivals without surname
-local archived_alias = {}
 local archived_newest = {}
 -- Forever: realm -> checksum -> line set of the deaths archived beside a live death holding their checksum
 local displaced_lines = {}
@@ -284,7 +282,7 @@ local function countNested(t)
 end
 
 ---@param value true|nil  nil forgets the line
-local function indexDisplacedUnder(realm, checksum, line, value)
+local function indexDisplaced(realm, checksum, line, value)
 	local by_cs = displaced_lines[realm]
 	if not by_cs then
 		by_cs = {}
@@ -299,29 +297,14 @@ local function indexDisplacedUnder(realm, checksum, line, value)
 	set[line] = value
 end
 
---- A "First Surname-NNNN" line is also found under "First-NNNN", by arrivals without surname.
----@param value true|nil  nil forgets the line
-local function indexDisplaced(realm, checksum, line, value)
-	indexDisplacedUnder(realm, checksum, line, value)
-	local first = Deathlog_firstNameKey(checksum)
-	if first ~= checksum then indexDisplacedUnder(realm, first, line, value) end
-end
-
 ---@param value true|nil  nil forgets the key
 local function markRolled(realm, key, value)
-	local keys, alias = archived_keys[realm], archived_alias[realm]
+	local keys = archived_keys[realm]
 	if not keys then
 		keys = {}
 		archived_keys[realm] = keys
 	end
 	keys[key] = value
-	local first = Deathlog_firstNameKey(key)
-	if first == key then return end
-	if not alias then
-		alias = {}
-		archived_alias[realm] = alias
-	end
-	alias[first] = value
 end
 
 local function chunkKeys(realm, chunk, value)
@@ -753,12 +736,12 @@ function Deathlog_archiveNoteEntry()
 	end
 end
 
---- No surname, class or race tells them apart and the dates are within the dedup window.
+--- Match the same character inside the deduplication window.
 ---@param a table
 ---@param b table
 ---@return boolean
 local function sameDeath(a, b)
-	if Deathlog_isOtherPlayer(a, b) then return false end
+	if DeathNotificationLib.IsOtherPlayer(a, b) then return false end
 	local level = max(tonumber(a["level"]) or 0, tonumber(b["level"]) or 0)
 	return math.abs((tonumber(a["date"]) or 0) - (tonumber(b["date"]) or 0)) <= DeathNotificationLib.GetDedupWindow(level)
 end
@@ -770,12 +753,9 @@ end
 ---@param entry table|nil  the death itself, matched against displaced deaths
 ---@return boolean
 function Deathlog_isArchived(realm, checksum, date, entry)
-	local keys, alias = archived_keys[realm], archived_alias[realm]
+	local keys = archived_keys[realm]
 	date = tonumber(date)
-	-- An arrival with a surname matches its own key; the alias would match other surnames.
-	local rolled = (keys ~= nil and keys[checksum] == true)
-		or (alias ~= nil and alias[checksum] == true and not (entry and Deathlog_entryFullName(entry) ~= entry["name"]))
-	if rolled and date ~= nil and date <= (archived_newest[realm] or 0) then return true end
+	if keys and keys[checksum] and date and date <= (archived_newest[realm] or 0) then return true end
 	local set = entry and displaced_lines[realm] and displaced_lines[realm][checksum]
 	if set then
 		for line in pairs(set) do

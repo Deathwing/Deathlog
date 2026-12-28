@@ -89,14 +89,14 @@ local function createSourceFrame()
 
 	local title = frame:CreateFontString(nil, "ARTWORK", "GameFontNormalLarge")
 	title:SetPoint("TOP", 0, -22)
-	title:SetText("Deathlog Updates")
+	title:SetText(Deathlog_L.update_title)
 	frame.title = title
 
 	local description = frame:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
 	description:SetPoint("TOP", title, "BOTTOM", 0, -10)
 	description:SetWidth(frame_width - 50)
 	description:SetJustifyH("CENTER")
-	description:SetText("Choose an official download source, then copy the selected address.")
+	description:SetText(Deathlog_L.update_choose_source)
 
 	-- top margin + title + gap + description + gap + grid + gap + address box + bottom margin
 	frame:SetHeight(22 + title:GetStringHeight() + 10 + description:GetStringHeight() + 20
@@ -133,14 +133,31 @@ local function createSourceFrame()
 	return frame
 end
 
+function Deathlog_IsUpdateSourcesVisible()
+	return sourceFrame ~= nil and sourceFrame:IsShown()
+end
+
+-- Share visibility only. Each addon keeps its own retry timer and manual commands.
+_G.DeathwingStudiosNotices = _G.DeathwingStudiosNotices or {}
+_G.DeathwingStudiosNotices.Deathlog = function()
+	return Deathlog_IsUpdateSourcesVisible() or Deathlog_IsChangelogVisible and Deathlog_IsChangelogVisible()
+end
+
+function Deathlog_IsAnyNoticeShown()
+	for _, shown in pairs(_G.DeathwingStudiosNotices) do
+		if shown() then return true end
+	end
+	return false
+end
+
 function Deathlog_ShowUpdateSources(newVersion)
 	if not sourceFrame then
 		sourceFrame = createSourceFrame()
 	end
 	if newVersion then
-		sourceFrame.title:SetText("Deathlog " .. tostring(newVersion) .. " is available")
+		sourceFrame.title:SetText(string.format(Deathlog_L.update_available, newVersion))
 	else
-		sourceFrame.title:SetText("Deathlog Updates - v" .. tostring(getVersion()))
+		sourceFrame.title:SetText(string.format(Deathlog_L.update_version, getVersion()))
 	end
 	sourceFrame:Show()
 	sourceFrame:Raise()
@@ -169,7 +186,7 @@ tryShowPendingUpdate = function()
 		scheduleRetry(5)
 		return
 	end
-	if Deathlog_IsChangelogVisible and Deathlog_IsChangelogVisible() then
+	if Deathlog_IsAnyNoticeShown() then
 		scheduleRetry(2)
 		return
 	end

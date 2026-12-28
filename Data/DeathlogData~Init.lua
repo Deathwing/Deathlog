@@ -1,4 +1,5 @@
-local VERSION = 10001
+local addonName = ...
+local VERSION = 10002
 
 local lib = DeathlogData
 if lib and lib.VERSION and (lib.VERSION >= VERSION or not lib.Shutdown) then return end
@@ -10,6 +11,7 @@ DeathlogData = lib
 
 local internal = { frames = {}, cleanups = {}, stopped = false }
 lib.VERSION = VERSION
+lib.origin = addonName
 lib.State = lib.State or {}
 lib.Internal = internal
 

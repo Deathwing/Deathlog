@@ -46,7 +46,10 @@ if not DeathNotificationLib then return end
 ---------------------------------------------------------------------------
 
 local HC_STATE              = DeathNotificationLib.HC_STATE
-local IS_HARDCORE_REALM     = DeathNotificationLib.IS_HARDCORE_REALM
+local function nativeHardcore()
+	if Deathlog_IS_FOREVER then return Deathlog_foreverHardcore() end
+	return DeathNotificationLib.IS_HARDCORE_REALM
+end
 local IS_SOUL_OF_IRON_REALM = DeathNotificationLib.IS_SOUL_OF_IRON_REALM
 
 --- Whether external addon detection has run
@@ -70,9 +73,8 @@ local function getHcState(unit)
 		hc_states[unit] = {}
 	end
 
-	local name = UnitName(unit)
+	local name = DeathNotificationLib.UnitFullName(unit)
 	local guid = UnitGUID(unit)
-	if Deathlog_isSecret(name) then name = nil end
 	if Deathlog_isSecret(guid) then guid = nil end
 	if (name and hc_states[unit]._name ~= name) or (guid and hc_states[unit]._guid ~= guid) then
 		if unit ~= "player" then
@@ -276,7 +278,7 @@ local function runExternalDetection()
 	external_detection_done = true
 
 	-- Skip detection on native HC realms where status is already known
-	if IS_HARDCORE_REALM then return end
+	if nativeHardcore() then return end
 
 	-- Also skip if status is already determined via other means (e.g. Soul of Iron buff)
 	local state = Deathlog_getHardcoreCharacterState("player")
@@ -308,7 +310,7 @@ function Deathlog_getHardcoreCharacterState(unit)
 		return HC_STATE.NOT_HARDCORE_ANYMORE
 	end
 
-	if IS_HARDCORE_REALM then
+	if nativeHardcore() then
 		return HC_STATE.HARDCORE
 	end
 

@@ -25,14 +25,53 @@ local GetAddOnMetadata = C_AddOns and C_AddOns.GetAddOnMetadata or GetAddOnMetad
 local id_to_npc = DeathNotificationLib.ID_TO_NPC
 local instance_to_id = DeathNotificationLib.INSTANCE_TO_ID
 local id_to_instance = DeathNotificationLib.ID_TO_INSTANCE
-local zone_to_id = DeathNotificationLib.ZONE_TO_ID
 -- Battleground deaths recorded by zone; zone and instance names differ in some locales.
 local BATTLEGROUND_ZONE_TO_INSTANCE = { [1459] = 30, [1460] = 489, [1461] = 529, [1956] = 566 }
 local deathlog_environment_damage = DeathNotificationLib.ENVIRONMENT_DAMAGE
 local instance_categories = DeathNotificationLib.INSTANCE_CATEGORIES
-local zone_categories = DeathNotificationLib.ZONE_CATEGORIES
 local deathlog_class_colors = DeathNotificationLib.CLASS_ID_TO_COLOR
 local source_kind = Deathlog_GetSourceKindConstants()
+
+-- Battlegrounds have no continent parent. Keep the menu local to this client's zones.
+local function menuZones()
+	local zones, ungrouped = {}, {}
+	for expansion, names in pairs(DeathNotificationLib.ZONE_TO_ID) do
+		local visible, battlegrounds = {}, {}
+		for name, id in pairs(names) do
+			local instance = BATTLEGROUND_ZONE_TO_INSTANCE[id]
+			if not instance then
+				visible[name] = id
+			elseif not battlegrounds[id] then
+				battlegrounds[id] = name
+				ungrouped[id] = true
+			else
+				-- Some clients retain both the old and current translation of Warsong Gulch.
+				local info = C_Map.GetMapInfo(id)
+				local label = not Deathlog_isSecret(info) and info and info.name
+				if Deathlog_isSecret(label) or names[label] ~= id then label = id_to_instance[instance] end
+				battlegrounds[id] = names[label] == id and label or DeathNotificationLib.ID_TO_ZONE[id]
+			end
+		end
+		for id, name in pairs(battlegrounds) do visible[name] = id end
+		zones[expansion] = visible
+	end
+
+	if not DeathNotificationLib.ZONE_CATEGORIES then return zones end
+	local categories = {}
+	for category, ids in pairs(DeathNotificationLib.ZONE_CATEGORIES) do
+		categories[category] = {}
+		for _, id in ipairs(ids) do
+			table.insert(categories[category], id)
+			ungrouped[id] = nil
+		end
+	end
+	for id in pairs(ungrouped) do
+		categories.Battleground = categories.Battleground or {}
+		table.insert(categories.Battleground, id)
+	end
+	return zones, categories
+end
+local zone_to_id, zone_categories = menuZones()
 
 local _menu_width = 1100
 local _inner_menu_width = 800
@@ -302,7 +341,7 @@ local subtitle_data = {
 		"Name",
 		90,
 		function(_entry, _server_name)
-			local name = _entry["name"] or ""
+			local name = _entry.name or ""
 			-- Trailing * marks a death a peer reported to us (see tooltip for who).
 			if name ~= "" and Deathlog_getDisplaySender(_entry) then
 				return name .. "*"
@@ -1780,16 +1819,12 @@ local function drawLogTab(container)
 	font_container.player_search_box:SetBlinkSpeed(1)
 	font_container.player_search_box:SetAutoFocus(false)
 	font_container.player_search_box:SetMultiLine(false)
-	font_container.player_search_box:SetMaxLetters(20)
+	font_container.player_search_box:SetMaxLetters(Deathlog_IS_FOREVER and 40 or 20)
 	font_container.player_search_box:SetScript("OnEnterPressed", function()
 		local text = font_container.player_search_box:GetText()
 		if #text > 0 then
 			name_filter = function(_, _entry)
-				if string.find(string.lower(_entry["name"] or ""), string.lower(text)) then
-					return true
-				else
-					return false
-				end
+				return Deathlog_matchesSearch(_entry.name, text)
 			end
 			applyFilter()
 		else
@@ -1824,11 +1859,7 @@ local function drawLogTab(container)
 		local text = font_container.guild_search_box:GetText()
 		if #text > 0 then
 			guild_filter = function(_, _entry)
-				if string.find(string.lower(_entry["guild"] or ""), string.lower(text)) then
-					return true
-				else
-					return false
-				end
+				return Deathlog_matchesSearch(_entry["guild"], text)
 			end
 			applyFilter()
 		else
@@ -1864,11 +1895,7 @@ local function drawLogTab(container)
 		if #text > 0 then
 			death_source_filter = function(_, _entry)
 				local source = DeathlogGetCachedSource(_entry)
-				if source ~= "" and string.find(string.lower(source), string.lower(text)) then
-					return true
-				else
-					return false
-				end
+				return Deathlog_matchesSearch(source, text)
 			end
 			applyFilter()
 		else

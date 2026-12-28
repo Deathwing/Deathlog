@@ -2,6 +2,16 @@
 
 All notable changes to Deathlog will be documented in this file.
 
+## [v0.7.4](https://github.com/Deathwing/Deathlog/releases/tag/v0.7.4) (2026-12-28)
+
+### WoW Forever
+- Logs, nearby death alerts, watch lists and Deathmap links now use full names.
+- Blizzard announcements retain recognized races and classes.
+- Added thousands of creature portraits, corrected names and skipped invisible or missing models.
+- During chat lockdown, your death report waits through reloads and relogs until chat reopens.
+- Death reports without a surname are ignored so a watch list never flags someone who shares the same first name.
+- Supports WoW Forever 1.60.2 and keeps deaths in the Hardcore log when detection is delayed.
+
 ## [0.7.3] - 2026-12-09
 
 ### WoW Forever

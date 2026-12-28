@@ -273,13 +273,7 @@ function deadliest_creatures_container.updateMenuElement(
 			CreateFrame("Frame", nil, deadliest_creatures_container, "UIDropDownMenuTemplate")
 	end
 	local function filterFunction(name)
-		if name == nil then
-			return false
-		end
-		if string.find(string.lower(name), string.lower(deadliest_creatures_container.player_search_box:GetText())) then
-			return true
-		end
-		return false
+		return Deathlog_matchesSearch(name, deadliest_creatures_container.player_search_box:GetText())
 	end
 	local function dropdownFunctions(frame, level, menuList)
 		local metrics = { "Normalized Score", "Total Kills" }

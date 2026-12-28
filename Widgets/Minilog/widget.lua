@@ -261,21 +261,36 @@ Deathlog_SetFontWithFallback(death_log_frame.titletext, Deathlog_L.mini_log_font
 
 Deathlog_createInfoButton(death_log_frame, true, 28, -2)
 
+-- Forever names include the surname; races such as "Windshaper Skyborne" run long too.
+local NAME_WIDTH = Deathlog_IS_FOREVER and 160 or 80
+local RACE_WIDTH = Deathlog_IS_FOREVER and 140 or 60
+local NAME_EXTRA = NAME_WIDTH - 80
+local COLUMN_EXTRA = { Name = NAME_EXTRA, ColoredName = NAME_EXTRA, Race = RACE_WIDTH - 60 }
+local DEFAULT_EXTRA = NAME_EXTRA + COLUMN_EXTRA.Race
+
+local function columnsExtra(columns)
+	local extra = 0
+	for _, column in ipairs(columns or {}) do
+		extra = extra + (COLUMN_EXTRA[column] or 0)
+	end
+	return extra
+end
+
 local subtitle_metadata = {
 	["ColoredName"] = {
 		"Name",
-		80,
+		NAME_WIDTH,
 		function(_entry)
 			local class_id = _entry.player_data["class_id"]
 			if class_id then
 				if deathlog_class_colors[class_id] then
 					return "|c"
 						.. deathlog_class_colors[class_id].colorStr
-						.. (_entry.player_data["name"] or "")
+						.. (_entry.player_data.name or "")
 						.. "|r"
 				end
 			end
-			return _entry.player_data["name"] or ""
+			return _entry.player_data.name or ""
 		end,
 	},
 	["Zone"] = {
@@ -295,9 +310,9 @@ local subtitle_metadata = {
 	},
 	["Name"] = {
 		"Name",
-		80,
+		NAME_WIDTH,
 		function(_entry)
-			return _entry.player_data["name"] or ""
+			return _entry.player_data.name or ""
 		end,
 	},
 	["Source"] = {
@@ -327,7 +342,7 @@ local subtitle_metadata = {
 	},
 	["Race"] = {
 		"Race",
-		60,
+		RACE_WIDTH,
 		function(_entry)
 			if _entry.player_data["race_id"] == nil then
 				return ""
@@ -791,8 +806,7 @@ function Deathlog_minilog_refreshEntries()
 end
 
 function Deathlog_widget_minilog_createEntry(player_data)
-	-- Forever players sharing a first name are told apart by surname.
-	local cache_key = Deathlog_IS_FOREVER and Deathlog_entryFullName(player_data) or player_data["name"]
+	local cache_key = player_data.name
 	if entry_cache[cache_key] then
 		return
 	end
@@ -933,9 +947,9 @@ local defaults = {
 	["border_alpha"] = 1.0,
 	["min_lvl"] = 1,
 	["max_lvl"] = MAX_PLAYER_LEVEL,
-	["pos_x"] = 470,
+	["pos_x"] = 470 - DEFAULT_EXTRA,
 	["pos_y"] = -100,
-	["size_x"] = 255,
+	["size_x"] = 255 + DEFAULT_EXTRA,
 	["size_y"] = 125,
 	["show_icon"] = true,
 	["show_title"] = true,
@@ -1040,6 +1054,27 @@ local function applyFont()
 end
 function Deathlog_minilog_applySettings(rebuild_ace)
 	applyDefaults(defaults)
+	local ws = deathlog_settings[widget_name]
+	if DEFAULT_EXTRA > 0 and not ws["wide_columns"] then
+		-- A width left at an old default or preset grows to the left and onto the screen, as far as it allows; a resized frame keeps its size.
+		local extra = columnsExtra(ws["columns"])
+		for _, old in ipairs({ 255, 161.8763122558594, 181.8763122558594, 500 }) do
+			if math.abs((tonumber(ws["size_x"]) or 0) - old) < 0.01 then
+				ws["size_x"] = old + extra
+				local scale = tonumber(UIParent:GetEffectiveScale()) or 1
+				local half = (tonumber(GetScreenWidth()) or 0) * scale / 2
+				local pos_x = tonumber(ws["pos_x"]) or 470
+				local shift = extra * scale
+				if half > 0 then
+					local overflow = pos_x - 10 + ws["size_x"] * scale - half
+					shift = math.max(0, math.min(math.max(shift, overflow), half + pos_x - 20))
+				end
+				ws["pos_x"] = pos_x - shift
+				break
+			end
+		end
+		ws["wide_columns"] = true
+	end
 	if rebuild_ace then
 		setSubtitleData()
 		if loaded == false then
@@ -1532,7 +1567,7 @@ options = {
 					deathlog_settings[widget_name]["title_x_offset"] = 13
 					deathlog_settings[widget_name]["title_y_offset"] = -9
 					deathlog_settings[widget_name]["border_alpha"] = 1.0
-					deathlog_settings[widget_name]["size_x"] = 181.8763122558594
+					deathlog_settings[widget_name]["size_x"] = 181.8763122558594 + NAME_EXTRA
 					deathlog_settings[widget_name]["size_y"] = 102.3703765869141
 					deathlog_settings[widget_name]["show_icon"] = false
 					deathlog_settings[widget_name]["show_title"] = true
@@ -1557,7 +1592,7 @@ options = {
 					deathlog_settings[widget_name]["title_x_offset"] = 13
 					deathlog_settings[widget_name]["title_y_offset"] = -9
 					deathlog_settings[widget_name]["border_alpha"] = 1.0
-					deathlog_settings[widget_name]["size_x"] = 161.8763122558594
+					deathlog_settings[widget_name]["size_x"] = 161.8763122558594 + NAME_EXTRA
 					deathlog_settings[widget_name]["size_y"] = 102.3703765869141
 					deathlog_settings[widget_name]["show_icon"] = false
 					deathlog_settings[widget_name]["show_title"] = true
@@ -1587,7 +1622,7 @@ options = {
 					deathlog_settings[widget_name]["title_x_offset"] = -20
 					deathlog_settings[widget_name]["title_y_offset"] = 0
 					deathlog_settings[widget_name]["border_alpha"] = 1.0
-					deathlog_settings[widget_name]["size_x"] = 500
+					deathlog_settings[widget_name]["size_x"] = 500 + NAME_EXTRA
 					deathlog_settings[widget_name]["size_y"] = 150
 					deathlog_settings[widget_name]["show_icon"] = false
 					deathlog_settings[widget_name]["show_title"] = true

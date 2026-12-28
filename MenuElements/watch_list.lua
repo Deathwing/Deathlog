@@ -53,7 +53,7 @@ end
 local subtitle_data = {
 	{
 		"Name",
-		120,
+		Deathlog_IS_FOREVER and 220 or 120,
 		function(_entry)
 			if _entry["Name"] == "" then
 				return "<Click to add>"
@@ -70,7 +70,7 @@ local subtitle_data = {
 	},
 	{
 		"Note",
-		650,
+		Deathlog_IS_FOREVER and 550 or 650,
 		function(_entry)
 			if _entry["Note"] == "" then
 				return "<Click to add note>"
@@ -145,6 +145,7 @@ local function refreshFontData()
 	local i = 1
 	for _name, v in pairs(deathlog_watchlist_entries) do
 		setFontData(i, v)
+		if i == max_rows then return end
 		i = i + 1
 	end
 	setFontData(i, {})
@@ -278,7 +279,7 @@ local function checkAll()
 			deathlog_watchlist_entries[_name]["last_checked"] = last_time
 		end
 		if isDead(_name) == nil then
-			table.insert(channel_names, Deathlog_broadcastName(_name))
+			table.insert(channel_names, _name)
 		end
 	end
 	refreshFontData()
@@ -309,11 +310,11 @@ local function checkAll()
 			if deathlog_watchlist_entries[_name] then
 				deathlog_watchlist_entries[_name]["last_checked"] = GetServerTime()
 			end
-			DeathNotificationLib.QueryGuild(Deathlog_broadcastName(_name), "DLG")
-			DeathNotificationLib.QuerySay(Deathlog_broadcastName(_name), "DLG")
+			DeathNotificationLib.QueryGuild(_name, "DLG")
+			DeathNotificationLib.QuerySay(_name, "DLG")
 		end
 		idx = idx + 1
-	end, 20)
+	end, max_rows + 1)
 end
 
 function watch_list_frame.updateMenuElement(scroll_frame)
@@ -341,8 +342,8 @@ function watch_list_frame.updateMenuElement(scroll_frame)
 	watch_list_frame.name_box:SetBlinkSpeed(1)
 	-- watch_list_frame.name_box:SetAutoFocus(false)
 	watch_list_frame.name_box:SetMultiLine(false)
-	-- Default cap; overridden per-field on click (20 for names, 100 for notes).
-	watch_list_frame.name_box:SetMaxLetters(20)
+	local nameLimit = Deathlog_IS_FOREVER and 61 or 20
+	watch_list_frame.name_box:SetMaxLetters(nameLimit)
 	watch_list_frame.name_box:SetScript("OnEnterPressed", function(self, msg)
 		if edit_box_type == 1 then
 			local name = font_strings[selected_entry].name
@@ -358,8 +359,8 @@ function watch_list_frame.updateMenuElement(scroll_frame)
 			local old_name = font_strings[selected_entry] and font_strings[selected_entry].name
 			local _name = watch_list_frame.name_box:GetText():gsub("^%s+", ""):gsub("%s+$", "")
 			_name = _name:gsub("^%l", string.upper)
-			-- Don't create blank/placeholder watch list rows; just refresh.
-			if _name == "" or _name == "<Click to add>" then
+			_name = DeathNotificationLib.QueryName(_name)
+			if not _name or _name == "" or _name == "<Click to add>" then
 				watch_list_frame.updateMenuElement(scroll_frame)
 				return
 			end
@@ -490,13 +491,12 @@ function watch_list_frame.updateMenuElement(scroll_frame)
 							font_strings[i]["Name"]:GetLeft() - _entry:GetLeft(),
 							0
 						)
-						watch_list_frame.name_box:SetWidth(120)
+						watch_list_frame.name_box:SetWidth(subtitle_data[1][2])
 						watch_list_frame.name_box:SetHeight(15)
 					end
 					setEditBox(_entry)
-					-- Character names cap at 12; 20 leaves headroom for the status suffix.
-					watch_list_frame.name_box:SetMaxLetters(20)
-					watch_list_frame.name_box:SetText((font_strings[i]["Name"]:GetText() or "<Click to add>"))
+					watch_list_frame.name_box:SetMaxLetters(nameLimit)
+					watch_list_frame.name_box:SetText(font_strings[i].name or "<Click to add>")
 					font_strings[i]["Name"]:SetText("")
 					watch_list_frame.name_box:HighlightText()
 					watch_list_frame.name_box:SetFocus()
@@ -587,24 +587,11 @@ end
 -- Reactive watchlist death detection -----------------------------------------
 -- Fires for every incoming death (sync manager, peer broadcast, query, etc.)
 -- and checks whether the dead player was on the watchlist.
-local function onWatchlistDeath(_player_data)
-	if not _player_data or not _player_data["name"] then
-		return
-	end
-	local _name = _player_data["name"]
-	if Deathlog_IS_FOREVER and not deathlog_watchlist_entries[_name] then
-		for watched in pairs(deathlog_watchlist_entries) do
-			if Deathlog_entryMatchesName(_player_data, watched) then
-				_name = watched
-				break
-			end
-		end
-	end
-	if deathlog_watchlist_entries[_name] then
-		deathlog_watchlist_entries[_name]["last_checked"] = GetServerTime()
-		local icon = deathlog_watchlist_entries[_name]["Icon"] or ""
-		print("|cffff0000[Deathlog Watchlist]|r " .. icon .. " " .. _name .. " has died!")
-	end
+local function onWatchlistDeath(player)
+	local entry = player and Deathlog_watchlistEntry(player.name)
+	if not entry then return end
+	entry.last_checked = GetServerTime()
+	print("|cffff0000[Deathlog Watchlist]|r " .. (entry.Icon or "") .. " " .. player.name .. " has died!")
 end
 
 -- On login: scan for deaths that occurred while offline, then register the

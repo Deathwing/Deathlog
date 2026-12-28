@@ -40,12 +40,19 @@ function Deathlog_predatesForever(date)
 end
 
 local REGION_BY_ID = { "US", "KR", "EU", "TW", "CN" }
-local forever_realm_key
+local forever_region, forever_hardcore
 
----@return string|nil region  two capital letters, as the client reports it
-local function liveRegion()
+--- A Forever region code: two capital letters, or "OCE"; nil for anything else.
+---@param code any
+---@return string|nil
+function Deathlog_foreverRegionCode(code)
+	if type(code) == "string" and (code == "OCE" or code:match("^%u%u$")) then return code end
+end
+
+---@return string|nil region  a region code, as the client reports it
+function Deathlog_liveRegion()
 	local name = GetCurrentRegionName and GetCurrentRegionName()
-	if not Deathlog_isSecret(name) and type(name) == "string" and name:match("^%u%u$") then
+	if not Deathlog_isSecret(name) and Deathlog_foreverRegionCode(name) then
 		return name
 	end
 	local id = GetCurrentRegion and GetCurrentRegion()
@@ -53,29 +60,33 @@ local function liveRegion()
 		return REGION_BY_ID[id]
 	end
 	local portal = GetCVar and GetCVar("portal")
-	if not Deathlog_isSecret(portal) and type(portal) == "string" and portal:match("^%a%a$") then
-		return portal:upper()
+	if not Deathlog_isSecret(portal) and type(portal) == "string" then
+		return Deathlog_foreverRegionCode(portal:upper())
 	end
 end
 
----@return string key
----@return string|nil region  nil when the client reported none
-local function foreverKey()
-	local region = liveRegion()
-	local known = region
-	if not region then
-		local saved = type(deathlog_char_data) == "table" and deathlog_char_data._region
-		region = type(saved) == "string" and saved:match("^%u%u$") or nil
+--- The region, kept for the session once the client reports it; until then the saved one.
+---@return string|nil
+local function foreverRegion()
+	if forever_region then return forever_region end
+	local region = Deathlog_liveRegion()
+	if region then
+		forever_region = region
+		if type(deathlog_char_data) == "table" then deathlog_char_data._region = region end
+		return region
 	end
-	local key = "CAMWOW " .. (region or "?")
+	local saved = type(deathlog_char_data) == "table" and deathlog_char_data._region
+	return Deathlog_foreverRegionCode(saved)
+end
+
+--- Hardcore, kept for the session once the client reports it: IsHardcoreActive can start false and turns false at death.
+---@return boolean
+function Deathlog_foreverHardcore()
+	if DeathNotificationLib.IsHardcoreRealm then return DeathNotificationLib.IsHardcoreRealm() end
+	if forever_hardcore then return true end
 	local hardcore = C_GameRules and C_GameRules.IsHardcoreActive and C_GameRules.IsHardcoreActive()
-	if not Deathlog_isSecret(hardcore) and hardcore == true then
-		key = key .. " HC"
-	end
-	if known and type(deathlog_char_data) == "table" then
-		deathlog_char_data._region = known
-	end
-	return key, known
+	if not Deathlog_isSecret(hardcore) and hardcore == true then forever_hardcore = true end
+	return forever_hardcore == true
 end
 
 --- Where this client files its deaths: the realm name on Classic; on realm-less WoW Forever "CAMWOW <region>", plus " HC" on Hardcore.
@@ -84,190 +95,115 @@ function Deathlog_realmKey()
 	if not Deathlog_IS_FOREVER then
 		return GetRealmName()
 	end
-	if forever_realm_key then return forever_realm_key end
-	local key, region = foreverKey()
-	if region then
-		forever_realm_key = key
-	end
-	return key
+	return "CAMWOW " .. (foreverRegion() or "?") .. (Deathlog_foreverHardcore() and " HC" or "")
 end
 
---- Fixes the Forever key for the session, falling back to the saved region or "CAMWOW ?".
+--- Fixes the Forever region for the session, falling back to the saved region or "?".
 function Deathlog_settleRealmKey()
 	if not Deathlog_IS_FOREVER then return end
-	forever_realm_key = (foreverKey())
+	forever_region = foreverRegion() or "?"
 end
 
---- "WoW Forever US" for a Forever key; a Classic realm name is returned as is.
+local FOREVER_REGION_NAMES = { US = "Americas", OCE = "Oceania", EU = "Europe", TW = "Taiwan", CN = "Mainland China", KR = "Korea", ["?"] = "Unknown region" }
+
+--- "Americas Hardcore" for a Forever key, region first so a narrow dropdown still shows it; a Classic realm name is returned as is.
 ---@param key string
 ---@return string
 function Deathlog_realmLabel(key)
 	if not Deathlog_IS_FOREVER or type(key) ~= "string" then return key end
 	local region, rest = key:match("^CAMWOW (%S+)(.*)$")
-	if not region or (rest ~= "" and rest ~= " HC") or not (region == "?" or region:match("^%u%u$")) then
+	if not region or (rest ~= "" and rest ~= " HC") or not (region == "?" or Deathlog_foreverRegionCode(region)) then
 		return key
 	end
-	local hardcore = rest == " HC" and " Hardcore" or ""
-	if region == "?" then
-		return "WoW Forever" .. hardcore .. ", unknown region"
+	return (FOREVER_REGION_NAMES[region] or region) .. (rest == " HC" and " Hardcore" or "")
+end
+
+--- Watch-list names are stored as entered, including capitalization.
+function Deathlog_watchlistEntry(name)
+	if type(deathlog_watchlist_entries) ~= "table" or type(name) ~= "string" then return nil end
+	if Deathlog_IS_FOREVER and not DeathNotificationLib.SplitFullName(name) then return nil end
+	local entry = deathlog_watchlist_entries[name]
+	if entry or not Deathlog_IS_FOREVER then return entry end
+	local key = name:lower()
+	for watched, candidate in pairs(deathlog_watchlist_entries) do
+		if watched:lower() == key then return candidate end
 	end
-	return "WoW Forever " .. region .. hardcore
 end
 
----@param surname any
----@return boolean
-local function plausibleSurname(surname)
-	return type(surname) == "string" and surname ~= "" and #surname <= 48 and not surname:find("[%d%c~|$\\;%%%-]")
+function Deathlog_watchlistIcon(name)
+	local entry = Deathlog_watchlistEntry(name)
+	if type(entry) == "table" and type(entry.Icon) == "string" and entry.Icon ~= "" then return entry.Icon end
 end
 
---- Forever's "First Surname" from "First Surname", "First-Surname" or "First Surname-X".
----@param name string
----@return string full
----@return string first
----@return string|nil surname
-local function foreverFullName(name)
-	if name:find(" ", 1, true) then
-		name = name:match("^([^%-]*)"):gsub("%s+$", "")
-	else
-		local first, surname = name:match("^([^%-]+)%-([^%-]+)")
-		if first then name = first .. " " .. surname end
-	end
-	local first, surname = name:match("^(%S+) (.+)$")
-	return name, first or name, surname
+function Deathlog_matchesSearch(value, query)
+	return type(value) == "string" and string.find(string.lower(value), string.lower(query), 1, true) ~= nil
 end
 
---- "First Surname" on Forever when the entry carries its surname, else the stored name.
----@param entry table|nil
----@return string|nil
-function Deathlog_entryFullName(entry)
-	local name = entry and entry["name"]
-	if not Deathlog_IS_FOREVER or type(name) ~= "string" then return name end
-	local extra = entry["extra_data"]
-	local surname = type(extra) == "table" and extra["sn"]
-	if plausibleSurname(surname) then
-		return name .. " " .. surname
-	end
-	return name
-end
-
---- Forever: "First Surname-NNNN" for a row stored under "First-NNNN" that carries its surname, else `cs`; keeps the stored number, which a merged row no longer hashes to.
----@param cs string
----@param entry table
----@return string
-function Deathlog_ownKey(cs, entry)
-	local name = entry and entry["name"]
-	local full = Deathlog_entryFullName(entry)
-	if type(cs) ~= "string" or type(name) ~= "string" or full == name or cs:sub(1, #name + 1) ~= name .. "-" then return cs end
-	return full .. cs:sub(#name + 1)
-end
-
---- "First-NNNN" for a "First Surname-NNNN" key, else the key itself.
----@param key string
----@return string
-function Deathlog_firstNameKey(key)
-	if type(key) ~= "string" then return key end
-	local first, num = key:match("^(%S+) .-(%-%d+)$")
-	return first and (first .. num) or key
-end
-
----@param entry table
----@return any
-local function storedSurname(entry)
-	local extra = entry["extra_data"]
-	return type(extra) == "table" and extra["sn"]
-end
-
---- On Forever, entry is a death of `name` ("First Surname" or a first name); a surname only one side knows still matches.
----@param entry table
----@param name string
----@return boolean
 function Deathlog_entryMatchesName(entry, name)
-	if not Deathlog_IS_FOREVER then return entry["name"] == name end
-	local _, first, surname = foreverFullName(name)
-	if entry["name"] ~= first then return false end
-	local stored = storedSurname(entry)
-	return not surname or not plausibleSurname(stored) or stored == surname
+	if not Deathlog_IS_FOREVER then return entry.name == name end
+	local full = DeathNotificationLib.QueryName(name)
+	return full ~= nil and type(entry.name) == "string" and entry.name:lower() == full:lower()
 end
 
----@param a any
----@param b any
----@return boolean
-local function differ(a, b)
-	return a ~= nil and b ~= nil and a ~= b
-end
-
---- Forever: a surname, class or race both entries carry and that differs makes them two players; always false elsewhere.
----@param a table
----@param b table
----@return boolean
-function Deathlog_isOtherPlayer(a, b)
-	if not Deathlog_IS_FOREVER then return false end
-	local extra_a, extra_b = a["extra_data"], b["extra_data"]
-	local sn_a = type(extra_a) == "table" and plausibleSurname(extra_a["sn"]) and extra_a["sn"] or nil
-	local sn_b = type(extra_b) == "table" and plausibleSurname(extra_b["sn"]) and extra_b["sn"] or nil
-	return differ(sn_a, sn_b) or differ(a["class_id"], b["class_id"]) or differ(a["race_id"], b["race_id"])
-end
-
---- Forever: the death the current log holds for a first name (the name map's), or for "First Surname" the newest with that surname, else the newest without one.
+--- Forever: the newest death the current log holds for "First Surname"; nil for a first name alone.
 ---@param name string
 ---@return table|nil entry
 ---@return string|nil checksum
 function Deathlog_findEntryByName(name)
-	if type(name) ~= "string" then return nil end
+	local full = DeathNotificationLib.QueryName(name)
+	if not full then return nil end
 	local key = Deathlog_realmKey()
-	local db, map = deathlog_data[key], deathlog_data_map[key]
-	if not (db and map) then return nil end
-	local _, first, surname = foreverFullName(name)
-	local checksum = map[first]
-	local entry = checksum and db[checksum]
-	if not surname and type(entry) == "table" and entry["name"] == first then
-		return entry, checksum
-	end
-	-- The map holds the latest death of the first name, which can be another player's or lack the surname.
-	local best, best_cs, best_exact
-	local function consider(cs)
-		local e = cs and db[cs]
-		if type(e) == "table" and Deathlog_entryMatchesName(e, name) then
-			local exact = not surname or storedSurname(e) == surname
-			if not best or (exact and not best_exact) or (exact == best_exact and (tonumber(e["date"]) or 0) > (tonumber(best["date"]) or 0)) then
-				best, best_cs, best_exact = e, cs, exact
-			end
+	local db = deathlog_data[key]
+	if not db then return nil end
+	local best, best_cs
+	for cs in pairs(Deathlog_checksumsForName(key, full)) do
+		local entry = db[cs]
+		if entry and Deathlog_entryMatchesName(entry, full)
+			and (not best or (tonumber(entry.date) or 0) > (tonumber(best.date) or 0)) then
+			best, best_cs = entry, cs
 		end
-	end
-	consider(checksum)
-	for cs in pairs(Deathlog_checksumsForName(key, first)) do
-		consider(cs)
 	end
 	return best, best_cs
 end
 
---- The name the dead player's addon broadcasts, which peers key their logs by: the first name of "First Surname" on Forever.
----@param name string
----@return string
-function Deathlog_broadcastName(name)
-	if not Deathlog_IS_FOREVER or type(name) ~= "string" then return name end
-	local _, first = foreverFullName(name)
-	return first
+local function precomputedData(name, fields)
+	local localData = {}
+	local previous, version, complete
+	local function shipped()
+		local data = _G[name]
+		if not data then return false end
+		if data ~= previous or data.VERSION ~= version then
+			previous, version, complete = data, data.VERSION, true
+			for _, field in ipairs(fields) do
+				if not data[field] then
+					complete = false
+					break
+				end
+			end
+		end
+		return complete
+	end
+	local view = setmetatable({}, {
+		__index = function(_, field)
+			local data = _G[name]
+			if shipped() then return data[field] end
+			return localData[field] or data and data[field]
+		end,
+		__newindex = function(_, field, value)
+			localData[field] = value
+		end,
+	})
+	return view, shipped
 end
 
-DeathlogDataCopy = {}
-if DeathlogData then
-	DeathlogDataCopy.PRECOMPUTED_GENERAL_STATS = DeathlogData.PRECOMPUTED_GENERAL_STATS
-	DeathlogDataCopy.PRECOMPUTED_LOG_NORMAL_PARAMS = DeathlogData.PRECOMPUTED_LOG_NORMAL_PARAMS
-	DeathlogDataCopy.PRECOMPUTED_LOG_NORMAL_PARAMS_BY_CAUSE = DeathlogData.PRECOMPUTED_LOG_NORMAL_PARAMS_BY_CAUSE
-	DeathlogDataCopy.PRECOMPUTED_KAPLAN_MEIER = DeathlogData.PRECOMPUTED_KAPLAN_MEIER
-	DeathlogDataCopy.PRECOMPUTED_KAPLAN_MEIER_BY_CAUSE = DeathlogData.PRECOMPUTED_KAPLAN_MEIER_BY_CAUSE
-	DeathlogDataCopy.PRECOMPUTED_MOST_DEADLY_BY_ZONE = DeathlogData.PRECOMPUTED_MOST_DEADLY_BY_ZONE
-	DeathlogDataCopy.PRECOMPUTED_CAUSE_STATS = DeathlogData.PRECOMPUTED_CAUSE_STATS
-	DeathlogDataCopy.PRECOMPUTED_PURGES = DeathlogData.PRECOMPUTED_PURGES
-end
-
-DeathNotificationLibDataCopy = {}
-if DeathNotificationLibData then
-	DeathNotificationLibDataCopy.HEATMAP_INTENSITY = DeathNotificationLibData.HEATMAP_INTENSITY
-	DeathNotificationLibDataCopy.HEATMAP_INTENSITY_BY_CAUSE = DeathNotificationLibData.HEATMAP_INTENSITY_BY_CAUSE
-	DeathNotificationLibDataCopy.HEATMAP_CREATURE_SUBSET = DeathNotificationLibData.HEATMAP_CREATURE_SUBSET
-end
+DeathlogDataCopy, Deathlog_HasShippedStats = precomputedData("DeathlogData", {
+	"PRECOMPUTED_GENERAL_STATS", "PRECOMPUTED_LOG_NORMAL_PARAMS", "PRECOMPUTED_LOG_NORMAL_PARAMS_BY_CAUSE",
+	"PRECOMPUTED_KAPLAN_MEIER", "PRECOMPUTED_KAPLAN_MEIER_BY_CAUSE", "PRECOMPUTED_MOST_DEADLY_BY_ZONE",
+	"PRECOMPUTED_CAUSE_STATS", "PRECOMPUTED_PURGES",
+})
+DeathNotificationLibDataCopy, Deathlog_HasShippedHeatmaps = precomputedData("DeathNotificationLibData", {
+	"HEATMAP_INTENSITY", "HEATMAP_INTENSITY_BY_CAUSE", "HEATMAP_CREATURE_SUBSET",
+})
 
 local id_to_npc = DeathNotificationLib.ID_TO_NPC
 local instance_to_id = DeathNotificationLib.INSTANCE_TO_ID
@@ -975,7 +911,7 @@ function Deathlog_shouldShowEntry(entry)
 	if Deathlog_predatesForever(entry["date"]) then
 		return false
 	end
-	if deathlog_hidden_names and deathlog_hidden_names[entry["name"]] then
+	if deathlog_hidden_names and deathlog_hidden_names[entry.name] then
 		return false
 	end
 	-- Filter entries with level exceeding the max player level (e.g. GM test chars)
@@ -1019,7 +955,7 @@ end
 function Deathlog_getEntryChatName(entry)
 	local name = entry and entry["name"]
 	if not name then return nil end
-	if Deathlog_IS_FOREVER then return Deathlog_entryFullName(entry) end
+	if Deathlog_IS_FOREVER then return name end
 	local realm = Deathlog_getEntryRealm(entry)
 	if realm == Deathlog_realmKey() then return name end
 	return name .. "-" .. realm:gsub("[%s%-]", "")
@@ -1050,11 +986,21 @@ end
 
 Deathlog_DEATHMAP_LOGO = "Interface\\AddOns\\Deathlog\\Media\\deathmap_logo.png"
 
+--- The death's page on Deathmap; on Forever /forever/<US|EU|..|unknown>/<First Surname>, nil without a surname.
+---@param player_data table|nil
+---@return string|nil
 function Deathlog_deathmapUrl(player_data)
 	if not player_data or not player_data["name"] then return nil end
-	local url = "https://wowdeathmap.com/character/"
-		.. Deathlog_urlEncode(Deathlog_getEntryRealm(player_data)) .. "/"
-		.. Deathlog_urlEncode(player_data["name"])
+	local name = player_data["name"]
+	local realm = Deathlog_getEntryRealm(player_data)
+	local url
+	if Deathlog_IS_FOREVER then
+		if not DeathNotificationLib.SplitFullName(name) then return nil end
+		local region = type(realm) == "string" and Deathlog_foreverRegionCode(realm:match("^CAMWOW (%u+)$") or realm:match("^CAMWOW (%u+)[%d ]")) or "unknown"
+		url = "https://wowdeathmap.com/character/forever/" .. region .. "/" .. Deathlog_urlEncode(name)
+	else
+		url = "https://wowdeathmap.com/character/" .. Deathlog_urlEncode(realm) .. "/" .. Deathlog_urlEncode(name)
+	end
 	local params = {}
 	local date = tonumber(player_data["date"])
 	if date and date > 0 then
@@ -1687,6 +1633,7 @@ end
 -- Structure: result[zone_id][creature_id] = rank (1-10)
 function Deathlog_calculateMostDeadlyByZone(_deathlog_data)
 	local creature_deaths_by_zone = { ["all"] = {} }
+	local zone_to_instance = DeathNotificationLib.ZONE_TO_INSTANCE or {}
 
 	for _, entry_tbl in pairs(_deathlog_data) do
 		for _, v in pairs(entry_tbl) do
@@ -1696,8 +1643,10 @@ function Deathlog_calculateMostDeadlyByZone(_deathlog_data)
 				-- Count for "all" zones
 				creature_deaths_by_zone["all"][source_id] = (creature_deaths_by_zone["all"][source_id] or 0) + 1
 
-				-- Count for specific zone and all parent zones
-				local map_id = v["map_id"]
+				-- Match shipped rankings. An interior UI map can share its number
+				-- with an unrelated instance, so count the dungeon under its ID.
+				local instance_id = v["instance_id"] or zone_to_instance[v["map_id"]]
+				local map_id = all_instance_id_set[instance_id] and instance_id or v["map_id"]
 				if map_id then
 					local ancestors = Deathlog_get_zone_ancestors(map_id)
 					for _, zone_id in ipairs(ancestors) do
@@ -1711,7 +1660,6 @@ function Deathlog_calculateMostDeadlyByZone(_deathlog_data)
 				end
 
 				-- Aggregate into "all instances" bucket
-				local instance_id = v["instance_id"]
 				if instance_id and all_instance_id_set[instance_id] then
 					if creature_deaths_by_zone[Deathlog_ALL_INSTANCES_ID] == nil then
 						creature_deaths_by_zone[Deathlog_ALL_INSTANCES_ID] = {}
@@ -1898,18 +1846,6 @@ function Deathlog_forgetEntryOrigin(realmName, checksum)
 	if realm_origins then realm_origins[checksum] = nil end
 end
 
---- Carry the origin record of a row that moves to a free key.
----@param realmName string
----@param from string
----@param to string
-function Deathlog_moveEntryOrigin(realmName, from, to)
-	local realm_origins = deathlog_entry_origin and deathlog_entry_origin[realmName]
-	if realm_origins then
-		realm_origins[to], realm_origins[from] = realm_origins[from], nil
-	end
-	dnl_checksum_by_stored_key[to], dnl_checksum_by_stored_key[from] = dnl_checksum_by_stored_key[from], nil
-end
-
 --- Drop origin records whose entry is no longer in the database. Origins are
 --- only useful while the row they describe exists, but purges and merges delete
 --- rows without going through Deathlog_forgetEntryOrigin, so this sweeps the
@@ -2009,15 +1945,17 @@ local function dropHiddenNameEntries(player_name)
 	local db = deathlog_data and deathlog_data[realmName]
 	if not db then return end
 
+	local map = deathlog_data_map[realmName]
 	for cs, entry in pairs(db) do
-		if entry["name"] == player_name then
+		if entry.name == player_name then
 			db[cs] = nil
 			Deathlog_forgetEntryOrigin(realmName, cs)
+			if map and map[entry["name"]] == cs then map[entry["name"]] = nil end
 		end
 	end
 
-	if deathlog_data_map[realmName] then
-		deathlog_data_map[realmName][player_name] = nil
+	if map then
+		map[player_name] = nil
 	end
 end
 
@@ -2052,6 +1990,18 @@ end
 function Deathlog_isNameHidden(player_name)
 	if type(player_name) ~= "string" or player_name == "" then return false end
 	return deathlog_hidden_names[player_name] == true
+end
+
+--- The hidden name typed as `text`; on Forever "first surname" or "First-Surname" in any case.
+---@param text string
+---@return string
+function Deathlog_resolveHiddenName(text)
+	if not Deathlog_IS_FOREVER then return text end
+	local wanted = text:gsub("%-", " "):lower()
+	for _, hidden in ipairs(Deathlog_getHiddenNames()) do
+		if hidden:lower() == wanted then return hidden end
+	end
+	return text
 end
 
 -- Never reassign StaticPopupDialogs: replacing the global taints the table and
@@ -2108,10 +2058,10 @@ function Deathlog_getReportTargets(player_data)
 	local targets = { name_profane = false }
 	if not player_data then return targets end
 
-	targets.name = player_data["name"]
+	targets.name = player_data.name
 	local containsProfanity = DeathNotificationLib.ContainsProfanity
 	if containsProfanity then
-		targets.name_profane = containsProfanity(player_data["name"])
+		targets.name_profane = containsProfanity(targets.name)
 			or containsProfanity(player_data["guild"])
 	end
 	targets.sender, targets.sender_guid = Deathlog_getEntrySenderForData(player_data)
@@ -2125,7 +2075,7 @@ end
 function Deathlog_getDisplaySender(player_data)
 	if not player_data then return nil end
 	local sender = Deathlog_getEntrySenderForData(player_data)
-	if sender and (sender == player_data["name"] or (Deathlog_IS_FOREVER and sender == Deathlog_entryFullName(player_data))) then return nil end
+	if sender == player_data.name then return nil end
 	return sender
 end
 
@@ -2261,7 +2211,6 @@ function Deathlog_addContextMenuReportItems(player_data)
 	local sender = targets.sender
 	local sender_guid = targets.sender_guid
 	local reported_by_third_party = sender ~= nil and sender ~= targets.name
-		and not (Deathlog_IS_FOREVER and sender == Deathlog_entryFullName(player_data))
 
 	local function addButton(text, func)
 		local info = UIDropDownMenu_CreateInfo()
@@ -2271,12 +2220,13 @@ function Deathlog_addContextMenuReportItems(player_data)
 		UIDropDownMenu_AddButton(info)
 	end
 
-	if targets.name then
+	local deathmap_url = targets.name and Deathlog_deathmapUrl(player_data)
+	if deathmap_url then
 		addButton("Copy Deathmap URL", function()
 			-- Uploads lag the in-game death, so a fresh one may not resolve yet.
-			Deathlog_ShowCopyPopup(Deathlog_deathmapUrl(player_data),
+			Deathlog_ShowCopyPopup(deathmap_url,
 				"Recent deaths can take a few minutes to show up on the website.",
-				player_data["name"], Deathlog_DEATHMAP_LOGO)
+				targets.name, Deathlog_DEATHMAP_LOGO)
 		end)
 	end
 
@@ -2285,7 +2235,7 @@ function Deathlog_addContextMenuReportItems(player_data)
 	if targets.name and not reported_by_third_party then
 		addButton(
 			targets.name_profane and "|cffff4040Report name|r" or "Report player",
-			function() Deathlog_reportPlayer(Deathlog_IS_FOREVER and Deathlog_entryFullName(player_data) or targets.name) end
+			function() Deathlog_reportPlayer(targets.name) end
 		)
 	end
 
@@ -2545,7 +2495,7 @@ function Deathlog_setTooltipFromEntry(_entry)
 	if _entry == nil then
 		return
 	end
-	local _name = _entry["name"]
+	local _name = _entry.name
 	local _level = _entry["level"]
 	local _guild = _entry["guild"] or ""
 	local _race = nil
@@ -2603,14 +2553,8 @@ function Deathlog_setTooltip(_name, _lvl, _guild, _race, _class, _source, _zone,
 		return
 	end
 
-	local _deathlog_watchlist_icon = ""
-	if
-		deathlog_watchlist_entries
-		and deathlog_watchlist_entries[_name]
-		and deathlog_watchlist_entries[_name]["Icon"]
-	then
-		_deathlog_watchlist_icon = deathlog_watchlist_entries[_name]["Icon"] .. " "
-	end
+	local icon = Deathlog_watchlistIcon(_name)
+	local _deathlog_watchlist_icon = icon and icon .. " " or ""
 	if string.sub(_name, #_name) == "s" then
 		GameTooltip:AddDoubleLine(
 			_deathlog_watchlist_icon .. _name .. "' " .. Deathlog_L.death_word,

@@ -52,6 +52,19 @@ local function getTooltipUnit()
 	end
 end
 
+local zone_to_instance = DeathNotificationLib.ZONE_TO_INSTANCE or {}
+
+local function rankingZone()
+	local map = C_Map.GetBestMapForUnit("player")
+	if Deathlog_isSecret(map) then return end
+	local instance = zone_to_instance[map]
+	if not map then instance = select(8, GetInstanceInfo()) end
+	if Deathlog_isSecret(instance) then return end
+	if id_to_instance[instance] then return instance, id_to_instance[instance] end
+	local info = map and C_Map.GetMapInfo(map)
+	return map, info and info.name
+end
+
 function Deathlog_activateCreatureRankingTooltip()
 	if loaded_crt == false then
 		hookTooltipSetUnit(function()
@@ -68,30 +81,19 @@ function Deathlog_activateCreatureRankingTooltip()
 			end
 
 			if deathlog_settings[widget_name] and deathlog_settings[widget_name]["by_zone"] then
-				local _zone = C_Map.GetBestMapForUnit("player")
-				local zone_name = ""
-				if _zone then
-					local map_info = C_Map.GetMapInfo(_zone)
-					if map_info then
-						zone_name = map_info.name
-					else
-						zone_name = ""
-					end
-				else
-					local instance_name, _, _, _, _, _, _, _instance_id, _, _ = GetInstanceInfo()
-					zone_name = (id_to_instance[_instance_id] or instance_name)
-				end
-				local creature_ranking_by_zone = DeathlogDataCopy.PRECOMPUTED_MOST_DEADLY_BY_ZONE or {}
-				if creature_ranking_by_zone[_zone] then
+				local zone, zone_name = rankingZone()
+				local ranks = DeathlogDataCopy.PRECOMPUTED_MOST_DEADLY_BY_ZONE
+				local zone_ranks = zone and ranks and ranks[zone]
+				if zone_ranks and zone_name then
 					local raw_id = npc_to_id[a]
 					local rank = nil
 					if type(raw_id) == "table" then
 						for _, id in ipairs(raw_id) do
-							rank = creature_ranking_by_zone[_zone][id]
+							rank = zone_ranks[id]
 							if rank then break end
 						end
 					elseif raw_id then
-						rank = creature_ranking_by_zone[_zone][raw_id]
+						rank = zone_ranks[raw_id]
 					end
 					if rank then
 						GameTooltip:AddLine(

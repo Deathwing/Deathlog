@@ -1,4 +1,4 @@
-## Interface: 20506, 16001, 11509
+## Interface: 20506, 16002, 16001, 11509
 ## Title: Deathlog Data
 ## Notes: Precomputed statistics data for Deathlog.
 ## IconTexture: Interface\AddOns\DeathlogData\Media\logo.png
@@ -19,7 +19,7 @@
 ## Category-ruRU: Библиотеки
 ## Category-zhCN: 函数库
 ## Category-zhTW: 函式庫
-## Version: 10001
+## Version: 10002
 
 DeathlogData~Init.lua [AllowLoadGameType vanilla, tbc, camelot]
 Stats/stat_vanilla.lua [AllowLoadGameType vanilla]

@@ -19,7 +19,10 @@ along with the Deathlog AddOn. If not, see <http://www.gnu.org/licenses/>.
 --]]
 --
 local id_to_quote = DeathNotificationLib.ID_TO_QUOTE
-local id_to_display_id = DeathNotificationLib.ID_TO_DISPLAY_ID
+local function portraitDisplayID(id)
+	if DeathNotificationLib.GetPortraitDisplayID then return DeathNotificationLib.GetPortraitDisplayID(id) end
+	if not Deathlog_IS_FOREVER then return DeathNotificationLib.ID_TO_DISPLAY_ID[id] end
+end
 
 ---@type MenuElementContainer
 local creature_model_container = CreateFrame("Frame", nil, UIParent, "BackdropTemplate")
@@ -70,7 +73,8 @@ function creature_model_container.updateMenuElement(scroll_frame, creature_id, s
 		creature_model_container.envIcon:SetSize(100, 100)
 	end
 
-	if id_to_display_id[creature_id] ~= nil then
+	local display = portraitDisplayID(creature_id)
+	if display then
 		-- Regular creature with model
 		-- Clear previous model first to avoid stale display on uncached creatures
 		creature_model_container.modelFrame:ClearModel()
@@ -87,7 +91,7 @@ function creature_model_container.updateMenuElement(scroll_frame, creature_id, s
 		creature_model_container.modelFrame:SetHeight(180)
 		creature_model_container.modelFrame:SetModelDrawLayer("ARTWORK", 1) -- put model at drawLayer of texture
 		-- Use SetDisplayInfo with the known display ID for reliable loading
-		creature_model_container.modelFrame:SetDisplayInfo(id_to_display_id[creature_id])
+		creature_model_container.modelFrame:SetDisplayInfo(display)
 		creature_model_container.modelFrame:SetRotation(0)
 		creature_model_container.modelFrame:SetCamDistanceScale(1.5)
 		creature_model_container.modelFrame:SetPortraitZoom(0.6)
