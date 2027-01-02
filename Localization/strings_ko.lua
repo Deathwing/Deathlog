@@ -42,6 +42,17 @@ DEATHLOG_STRINGS_KO = {
 	race_word = "종족",
 	name_word = "이름",
 	reported_by_word = "제보자",
+	report_unavailable = "이 기록은 WoW에서 신고할 수 없습니다.",
+	cache_clear = "캐시 비우기",
+	cache_clear_desc = "모든 서버의 공유 사망 기록을 캐시에서 삭제합니다. 개인 기록과 보관된 사망 기록은 유지됩니다.",
+	cache_clear_confirm = "모든 서버의 공유 사망 기록 캐시를 비울까요? 이 작업은 되돌릴 수 없습니다.",
+	search_auto_refresh = "검색 결과 자동 새로 고침",
+	search_auto_refresh_desc = "설정한 필터를 유지하면서 10초마다 검색 결과 첫 페이지를 새로 고칩니다.",
+	recompute_shipped = "통계와 히트맵이 애드온에 포함되어 있어 다시 계산할 필요가 없습니다.",
+	recompute_busy = "Deathlog에서 아직 통계를 계산하고 있습니다. 잠시 후 다시 시도하세요.",
+	recompute_start = "내 기록을 바탕으로 통계와 히트맵을 업데이트하는 중입니다…",
+	recompute_done = "통계와 히트맵을 업데이트했습니다. Deathlog를 다시 열어 확인하세요.",
+	recompute_failed = "통계와 히트맵을 업데이트하지 못했습니다. /dl recompute 명령을 다시 실행하세요.",
 	show_heatmap = "사망자 발생 구간 보기",
 	-- tables
 	tab_table = {

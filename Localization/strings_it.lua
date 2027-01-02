@@ -42,6 +42,17 @@ DEATHLOG_STRINGS_IT = {
 	race_word = "Razza",
 	name_word = "Nome",
 	reported_by_word = "Segnalato da",
+	report_unavailable = "Non puoi segnalare questa voce in WoW.",
+	cache_clear = "Svuota cache",
+	cache_clear_desc = "Rimuove dalla cache le morti condivise di tutti i reami. Il registro personale e le morti archiviate restano intatti.",
+	cache_clear_confirm = "Svuotare la cache delle morti condivise di tutti i reami? L’operazione è irreversibile.",
+	search_auto_refresh = "Aggiorna la ricerca automaticamente",
+	search_auto_refresh_desc = "Aggiorna la prima pagina dei risultati ogni 10 secondi senza cambiare i filtri.",
+	recompute_shipped = "Le statistiche e le mappe di calore sono incluse nell’addon. Non c’è nulla da ricalcolare.",
+	recompute_busy = "Deathlog sta ancora calcolando le statistiche. Riprova tra poco.",
+	recompute_start = "Aggiornamento delle statistiche e delle mappe di calore dal tuo registro…",
+	recompute_done = "Le statistiche e le mappe di calore sono aggiornate. Riapri Deathlog per consultarle.",
+	recompute_failed = "Impossibile aggiornare le statistiche e le mappe di calore. Riprova con /dl recompute.",
 	show_heatmap = "Mappa termica",
 	-- tables
 	tab_table = {

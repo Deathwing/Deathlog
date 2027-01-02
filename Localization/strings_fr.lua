@@ -42,6 +42,17 @@ DEATHLOG_STRINGS_FR = {
 	race_word = "Race",
 	name_word = "Nom",
 	reported_by_word = "Signalé par",
+	report_unavailable = "WoW ne permet pas de signaler cette entrée.",
+	cache_clear = "Vider le cache",
+	cache_clear_desc = "Supprime du cache les morts partagées de tous les royaumes. Votre journal personnel et les morts archivées sont conservés.",
+	cache_clear_confirm = "Vider le cache des morts partagées de tous les royaumes ? Cette action est irréversible.",
+	search_auto_refresh = "Actualiser la recherche automatiquement",
+	search_auto_refresh_desc = "Actualise la première page des résultats toutes les 10 secondes sans modifier vos filtres.",
+	recompute_shipped = "Les statistiques et les cartes de chaleur sont incluses dans l’addon. Il n’y a rien à recalculer.",
+	recompute_busy = "Deathlog calcule encore les statistiques. Réessayez dans un instant.",
+	recompute_start = "Mise à jour des statistiques et des cartes de chaleur à partir de votre journal…",
+	recompute_done = "Les statistiques et les cartes de chaleur sont à jour. Rouvrez Deathlog pour les consulter.",
+	recompute_failed = "La mise à jour des statistiques et des cartes de chaleur a échoué. Réessayez avec /dl recompute.",
 	show_heatmap = "Carte thermique",
 	-- tables
 	tab_table = {

@@ -30,6 +30,15 @@ local NO_CHANGELOG_VERSIONS = {
 local CHANGELOG_CONTENT = [[
 |cFFFFD700Deathlog Changelog|r
 
+|cFF00FF00[0.7.5] - 2027-01-02|r
+
+- Dying again soon after a resurrection now counts as a separate death in your personal log.
+- Late reports update the killer, location and sender in the mini log without a second alert.
+- Search keeps your filters when you switch tabs. The current zone filter also works in battlegrounds when your position is hidden.
+- Reports and ignores target the correct witness when a character name is reused. Ignored senders stay silent.
+- Corpse tooltips stay closed when you move the mouse away.
+- In Forever, background lookups no longer open Looking for Group or redirect your next /who.
+
 |cFF00FF00[0.7.4] - 2026-12-28|r
 
 |cFFFFFFFFWoW Forever|r
@@ -346,15 +355,33 @@ local function showChangelog()
 	changelog_frame:SetLayout("Fill")
 	changelog_frame:SetWidth(500)
 	changelog_frame:SetHeight(450)
+	-- AceGUI reuses this frame for other windows.
+	local frame = changelog_frame.frame
+	local fill = frame.deathlogChangelogFill
+	if not fill then
+		fill = frame:CreateTexture(nil, "BACKGROUND", nil, -8)
+		fill:SetPoint("TOPLEFT", 8, -8)
+		fill:SetPoint("BOTTOMRIGHT", -8, 8)
+		fill:SetColorTexture(0, 0, 0, 1)
+		frame.deathlogChangelogFill = fill
+	end
+	fill:Show()
+
+	local statusbar = changelog_frame.statustext:GetParent()
+	local mouseEnabled = statusbar and statusbar:IsMouseEnabled()
+	local previousMouseUp = statusbar and statusbar:GetScript("OnMouseUp")
 	changelog_frame:SetCallback("OnClose", function(widget)
+		fill:Hide()
+		if statusbar then
+			statusbar:SetScript("OnMouseUp", previousMouseUp)
+			if not mouseEnabled then statusbar:EnableMouse(false) end
+		end
 		AceGUI:Release(widget)
 		changelog_frame = nil
 	end)
 
-	-- Make the status bar clickable to copy Discord invite URL
-	local statusbar = changelog_frame.statustext:GetParent()
 	if statusbar then
-		statusbar:EnableMouse(true)
+		if not mouseEnabled then statusbar:EnableMouse(true) end
 		statusbar:SetScript("OnMouseUp", function()
 			Deathlog_ShowCopyPopup("discord.gg/TrJFGcah7z")
 		end)

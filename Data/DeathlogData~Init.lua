@@ -1,5 +1,5 @@
 local addonName = ...
-local VERSION = 10002
+local VERSION = 10003
 
 local lib = DeathlogData
 if lib and lib.VERSION and (lib.VERSION >= VERSION or not lib.Shutdown) then return end

@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.3
+
+- Shared Forever statistics exclude Hardcore deaths before launch on 4 February 2027 at 23:00 UTC.
+- Until there are 5,000 Forever reports, Deathlog still uses your own log for statistics.
+
 ## 1.0.2
 
 - `DeathlogData.origin` names the addon whose copy of the data is running.

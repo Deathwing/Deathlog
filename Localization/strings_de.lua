@@ -42,6 +42,17 @@ DEATHLOG_STRINGS_DE = {
 	race_word = "Rasse",
 	name_word = "Name",
 	reported_by_word = "Gemeldet von",
+	report_unavailable = "Für diesen Eintrag ist keine Meldung an Blizzard möglich.",
+	cache_clear = "Cache leeren",
+	cache_clear_desc = "Entfernt die zwischengespeicherten Todesfälle aus dem gemeinsamen Log aller Realms. Dein persönliches Log und das Archiv bleiben erhalten.",
+	cache_clear_confirm = "Den Cache für alle Realms leeren? Das lässt sich nicht rückgängig machen.",
+	search_auto_refresh = "Suche automatisch aktualisieren",
+	search_auto_refresh_desc = "Aktualisiert die erste Seite der Suche alle 10 Sekunden. Deine Filter bleiben aktiv.",
+	recompute_shipped = "Statistiken und Heatmaps sind bereits im Addon enthalten. Es gibt nichts neu zu berechnen.",
+	recompute_busy = "Deathlog berechnet noch die Statistiken. Versuche es gleich noch einmal.",
+	recompute_start = "Statistiken und Heatmaps werden aus deinem Log neu berechnet…",
+	recompute_done = "Statistiken und Heatmaps sind aktuell. Öffne Deathlog erneut, um sie anzusehen.",
+	recompute_failed = "Statistiken und Heatmaps konnten nicht aktualisiert werden. Versuche es erneut mit /dl recompute.",
 	show_heatmap = "Heatmap anzeigen",
 	-- tables
 	tab_table = {

@@ -391,7 +391,7 @@ end
 
 --- Returns true if player_data represents a known-fake (i.e. hunter feign-death bug) or purged death and should be suppressed.
 --- Checks static and runtime purge lists, plus identical map_pos against all stored entries for the same player (a reliable fabrication signal).
-local function deathlog_isFilteredEntry(player_data)
+local function deathlog_isFilteredEntry(player_data, upgrade)
 	local realm = Deathlog_realmKey()
 
 	if deathlog_hidden_names[player_data.name] then
@@ -405,7 +405,7 @@ local function deathlog_isFilteredEntry(player_data)
 
 	local new_pos = player_data["map_pos"]
 	local pname = indexName(player_data["name"])
-	if new_pos and pname and name_index[realm] and name_index[realm][pname] then
+	if not upgrade and new_pos and pname and name_index[realm] and name_index[realm][pname] then
 		for existing_cs, _ in pairs(name_index[realm][pname]) do
 			local stored = deathlog_data[realm] and deathlog_data[realm][existing_cs]
 			if stored and stored["map_pos"] == new_pos and not DeathNotificationLib.IsOtherPlayer(stored, player_data) then
@@ -417,9 +417,9 @@ local function deathlog_isFilteredEntry(player_data)
 	return false
 end
 
-local deathAlertWhitelist = setmetatable({}, { __mode = "k" })
+local deathAlertAllowed = setmetatable({}, { __mode = "k" })
 
---- Forever: another death stored under the checksum goes to the archive, or the new one when it is the older; false when the new one must not go live.
+--- Keep the newer death live when two deaths share a checksum. Archive the older one.
 ---@param realmName string
 ---@param checksum string
 ---@param player_data table
@@ -470,36 +470,33 @@ local function newEntry(_player_data, _checksum, num_peer_checks, in_guild, sour
 	if source == SOURCE.SYNC and not Deathlog_archiveKeysReady() then return end
 
 	-- Reject entries that should be filtered
-	if deathlog_isFilteredEntry(_player_data) then return end
+	local upgrade = source == SOURCE.UPGRADE
+	if deathlog_isFilteredEntry(_player_data, upgrade) then return end
 
 	-- Drop live broadcasts from senders the user muted. Sync entries have no
 	-- trustworthy sender, so they are never matched against this list. Match on
 	-- the unforgeable chat GUID first, falling back to name.
-	if _checksum and DeathNotificationLib.GetEntryOrigin then
+	local broadcast = source == SOURCE.SELF_DEATH or source == SOURCE.PEER_BROADCAST
+	if (broadcast or upgrade) and _checksum and DeathNotificationLib.GetEntryOrigin then
 		local origin_sender, _, origin_guid = DeathNotificationLib.GetEntryOrigin(_checksum)
 		if Deathlog_isSenderIgnored(origin_sender, origin_guid) then
+			deathAlertAllowed[_player_data] = false
 			return
 		end
 	end
 
 	Deathlog_mirrorOwnDeath(_player_data, _checksum, source)
 
-	local alert_player_data = _player_data
-
-	-- Whitelist alert-eligible entries BEFORE the dedup early-returns below.
-	-- If this live death already reached the DB through an alert-ineligible
-	-- path (sync backfill, watchlist query), the dedup branches merge and
-	-- return early; without the whitelist, the alertFilter would then
-	-- suppress the alert via the map_pos identity check (the incoming data
-	-- was just merged into the stored entry). Duplicate popups are prevented
-	-- by DNL's own per-name alert cache.
-	if source == SOURCE.SELF_DEATH or source == SOURCE.PEER_BROADCAST or source == SOURCE.BLIZZARD then
-		deathAlertWhitelist[alert_player_data] = true
+	-- Decide before a dedup merge changes the stored position used by the alert filter.
+	local live = broadcast or source == SOURCE.BLIZZARD
+	if live then
+		deathAlertAllowed[_player_data] = true
 	end
 
 	-- Check ALL existing entries for this player name for near-duplicate deaths.
 	-- The old approach only checked the single latest entry via deathlog_data_map,
 	-- which missed duplicates when the latest entry was a different (newer) death.
+	local replaced
 	local indexed_name = indexName(player_name)
 	local existing_checksums = name_index[realmName][indexed_name]
 	if existing_checksums then
@@ -512,17 +509,24 @@ local function newEntry(_player_data, _checksum, num_peer_checks, in_guild, sour
 					local existing_quality = DeathNotificationLib.EntryQuality(entry)
 					local new_quality = DeathNotificationLib.EntryQuality(_player_data)
 
-					if new_quality > existing_quality then
-						-- New entry has more data - merge and replace
-						_player_data = DeathNotificationLib.MergeEntries(_player_data, entry)
+					if upgrade or new_quality > existing_quality then
+						local merged = DeathNotificationLib.MergeEntries(_player_data, entry)
+						if upgrade then
+							-- Do not restore an outdoor position the victim's dungeon report just corrected.
+							merged.map_id, merged.instance_id, merged.map_pos = _player_data.map_id, _player_data.instance_id, _player_data.map_pos
+						end
+						_player_data = merged
+						replaced = entry
 						deathlog_data[realmName][cs] = nil
 						existing_checksums[cs] = nil
 						Deathlog_forgetEntryOrigin(realmName, cs)
 						break
 					else
 						-- Keep the existing key and attribute the live sender to it.
-						deathlog_data[realmName][cs] = DeathNotificationLib.MergeEntries(entry, _player_data)
+						local merged = DeathNotificationLib.MergeEntries(entry, _player_data)
+						deathlog_data[realmName][cs] = merged
 						Deathlog_recordEntryOrigin(realmName, cs, _checksum, source)
+						Deathlog_minilog_replaceEntry(entry, merged)
 						return
 					end
 				end
@@ -535,7 +539,7 @@ local function newEntry(_player_data, _checksum, num_peer_checks, in_guild, sour
 
 	local modified_checksum = DeathNotificationLib.EntryKey(_player_data)
 
-	if Deathlog_IS_FOREVER and not makeRoomForEntry(realmName, modified_checksum, _player_data) then return end
+	if not makeRoomForEntry(realmName, modified_checksum, _player_data) then return end
 
 	deathlog_data[realmName][modified_checksum] = _player_data
 
@@ -548,9 +552,10 @@ local function newEntry(_player_data, _checksum, num_peer_checks, in_guild, sour
 
 	Deathlog_recordEntryOrigin(realmName, modified_checksum, _checksum, source)
 
-	-- Only create widgets for self-reported deaths, peer broadcasts, and Blizzard notifications.
-	-- Death alert is now handled internally by DNL (~DeathAlert.lua) via createEntry().
-	if source == SOURCE.SELF_DEATH or source == SOURCE.PEER_BROADCAST or source == SOURCE.BLIZZARD then
+	if replaced then
+		Deathlog_minilog_replaceEntry(replaced, _player_data)
+		if upgrade then Deathlog_menuRefreshSearchResults() end
+	elseif live then
 		Deathlog_widget_minilog_createEntry(_player_data)
 	end
 
@@ -560,6 +565,9 @@ local function newEntry(_player_data, _checksum, num_peer_checks, in_guild, sour
 		deathlog_data_map[realmName][player_name] = modified_checksum
 	end
 
+	Deathlog_recordWatchlistDeath(_player_data, not replaced and (live or source == SOURCE.QUERY))
+
+	if upgrade and replaced then return end
 	source = source or SOURCE.UNKNOWN
 	local counts = Deathlog_EntryCounts()
 	if counts then
@@ -691,8 +699,10 @@ local precompute_running = false
 
 ---@param keep (fun(entry: table): boolean)|nil
 local function foreverEntries(entries, keep)
-	local kept = {}
+	local kept, scanned = {}, 0
 	for key, entry in pairs(entries or {}) do
+		scanned = scanned + 1
+		if scanned % 32 == 0 then Deathlog_YieldCheck() end
 		if not Deathlog_predatesForever(entry["date"]) and (not keep or keep(entry)) then
 			kept[key] = entry
 		end
@@ -720,18 +730,44 @@ local function localStatsData()
 	return out
 end
 
--- The date sum still changes when a cap makes a new death replace the oldest one.
+-- A correction can keep its timestamp. Include the fields used for statistics and heatmaps.
+-- Both sums ignore table iteration order. The second catches two rows exchanging causes.
 local function localCacheKey(version, data)
-	local n, date_sum = 0, 0
-	for _, entries in pairs(data) do
+	local n, date_sum, sum, squares = 0, 0, 0, 0
+	local mod = 67108859 -- below 2^26, so a squared row value stays exact in Lua 5.1
+	local step = 65599
+	local byte, number, floor = string.byte, tonumber, math.floor
+	local fields = { "source_id", "level", "class_id", "race_id", "map_id", "instance_id" }
+	for realm, entries in pairs(data) do
+		local group, label = 0, tostring(realm)
+		for i = 1, #label do group = (group * step + byte(label, i)) % mod end
 		for _, entry in pairs(entries) do
 			n = n + 1
-			date_sum = date_sum + (tonumber(entry["date"]) or 0)
+			date_sum = date_sum + (number(entry.date) or 0)
+			local value = group
+			for i = 1, #fields do
+				value = (value * step + (number(entry[fields[i]]) or 0)) % mod
+			end
+			if deathlog_hidden_names and deathlog_hidden_names[entry.name] then value = mod - 1 - value end
+			if type(entry.map_pos) == "string" or type(entry.map_pos) == "table" then
+				local x, y = Deathlog_parseMapPos(entry.map_pos)
+				x, y = number(x), number(y)
+				if x and y then
+					-- The wire format stores four decimal places per coordinate.
+					value = (value * step + floor(x * 10000 + 0.5)) % mod
+					value = (value * step + floor(y * 10000 + 0.5)) % mod
+				end
+			end
+			sum = sum + value
+			squares = squares + (value * value) % mod
+			-- The yield budget counts calls, so check eight cheap rows at a time.
+			if n % 8 == 0 then Deathlog_YieldCheck() end
 		end
 	end
-	local key = string.format("%s:%s:%d:%.0f", tostring(version), tostring(WOW_PROJECT_ID), n, date_sum)
+	local key = string.format("%s:%s:%d:%.0f:%.0f:%.0f", tostring(version), tostring(WOW_PROJECT_ID), n, date_sum, sum, squares)
+	key = key .. ":" .. tostring(deathlog_settings["addonless_logging"] == true)
 	if Deathlog_IS_FOREVER then
-		return key .. ":" .. tostring((select(2, GetBuildInfo())))
+		return key .. ":" .. Deathlog_realmKey() .. ":" .. tostring((select(2, GetBuildInfo())))
 	end
 	return key
 end
@@ -748,6 +784,8 @@ local function buildPrecomputeSteps(force)
 		cache_key = localCacheKey(version, local_data)
 	end
 
+	-- Calculations yield across frames. Leave the last complete cache in place until all steps finish.
+	local pending = {}
 	if has_shipped_stats then
 		deathlog_precomputed.PRECOMPUTED_GENERAL_STATS = nil
 		deathlog_precomputed.PRECOMPUTED_LOG_NORMAL_PARAMS = nil
@@ -760,26 +798,15 @@ local function buildPrecomputeSteps(force)
 	else
 		local stats_key = cache_key .. ":ranks2"
 		if force or not (stats_key == deathlog_precomputed.DD_VERSION and deathlog_precomputed.PRECOMPUTED_GENERAL_STATS and deathlog_precomputed.PRECOMPUTED_LOG_NORMAL_PARAMS and deathlog_precomputed.PRECOMPUTED_LOG_NORMAL_PARAMS_BY_CAUSE and deathlog_precomputed.PRECOMPUTED_KAPLAN_MEIER and deathlog_precomputed.PRECOMPUTED_KAPLAN_MEIER_BY_CAUSE and deathlog_precomputed.PRECOMPUTED_MOST_DEADLY_BY_ZONE and deathlog_precomputed.PRECOMPUTED_CAUSE_STATS and deathlog_precomputed.PRECOMPUTED_PURGES) then
-			deathlog_precomputed.DD_VERSION = stats_key
-			precompute_steps[#precompute_steps + 1] = function() deathlog_precomputed.PRECOMPUTED_GENERAL_STATS = Deathlog_calculate_statistics(local_data) end
-			precompute_steps[#precompute_steps + 1] = function() deathlog_precomputed.PRECOMPUTED_LOG_NORMAL_PARAMS = Deathlog_calculateLogNormalParameters(local_data) end
-			precompute_steps[#precompute_steps + 1] = function() deathlog_precomputed.PRECOMPUTED_LOG_NORMAL_PARAMS_BY_CAUSE = Deathlog_calculateLogNormalParametersByCause(local_data) end
-			precompute_steps[#precompute_steps + 1] = function() deathlog_precomputed.PRECOMPUTED_KAPLAN_MEIER = Deathlog_calculateKaplanMeier(local_data) end
-			precompute_steps[#precompute_steps + 1] = function() deathlog_precomputed.PRECOMPUTED_KAPLAN_MEIER_BY_CAUSE = Deathlog_calculateKaplanMeierByCause(local_data) end
-			precompute_steps[#precompute_steps + 1] = function() deathlog_precomputed.PRECOMPUTED_MOST_DEADLY_BY_ZONE = Deathlog_calculateMostDeadlyByZone(local_data) end
-			precompute_steps[#precompute_steps + 1] = function() deathlog_precomputed.PRECOMPUTED_CAUSE_STATS = Deathlog_calculateCauseStats(local_data) end
-			precompute_steps[#precompute_steps + 1] = function() deathlog_precomputed.PRECOMPUTED_PURGES = Deathlog_calculatePurges(deathlog_data) end
-		end
-
-		precompute_steps[#precompute_steps + 1] = function()
-			DeathlogDataCopy.PRECOMPUTED_GENERAL_STATS = deathlog_precomputed.PRECOMPUTED_GENERAL_STATS
-			DeathlogDataCopy.PRECOMPUTED_LOG_NORMAL_PARAMS = deathlog_precomputed.PRECOMPUTED_LOG_NORMAL_PARAMS
-			DeathlogDataCopy.PRECOMPUTED_LOG_NORMAL_PARAMS_BY_CAUSE = deathlog_precomputed.PRECOMPUTED_LOG_NORMAL_PARAMS_BY_CAUSE
-			DeathlogDataCopy.PRECOMPUTED_KAPLAN_MEIER = deathlog_precomputed.PRECOMPUTED_KAPLAN_MEIER
-			DeathlogDataCopy.PRECOMPUTED_KAPLAN_MEIER_BY_CAUSE = deathlog_precomputed.PRECOMPUTED_KAPLAN_MEIER_BY_CAUSE
-			DeathlogDataCopy.PRECOMPUTED_MOST_DEADLY_BY_ZONE = deathlog_precomputed.PRECOMPUTED_MOST_DEADLY_BY_ZONE
-			DeathlogDataCopy.PRECOMPUTED_CAUSE_STATS = deathlog_precomputed.PRECOMPUTED_CAUSE_STATS
-			DeathlogDataCopy.PRECOMPUTED_PURGES = deathlog_precomputed.PRECOMPUTED_PURGES
+			pending.DD_VERSION = stats_key
+			precompute_steps[#precompute_steps + 1] = function() pending.PRECOMPUTED_GENERAL_STATS = Deathlog_calculate_statistics(local_data) end
+			precompute_steps[#precompute_steps + 1] = function() pending.PRECOMPUTED_LOG_NORMAL_PARAMS = Deathlog_calculateLogNormalParameters(local_data) end
+			precompute_steps[#precompute_steps + 1] = function() pending.PRECOMPUTED_LOG_NORMAL_PARAMS_BY_CAUSE = Deathlog_calculateLogNormalParametersByCause(local_data) end
+			precompute_steps[#precompute_steps + 1] = function() pending.PRECOMPUTED_KAPLAN_MEIER = Deathlog_calculateKaplanMeier(local_data) end
+			precompute_steps[#precompute_steps + 1] = function() pending.PRECOMPUTED_KAPLAN_MEIER_BY_CAUSE = Deathlog_calculateKaplanMeierByCause(local_data) end
+			precompute_steps[#precompute_steps + 1] = function() pending.PRECOMPUTED_MOST_DEADLY_BY_ZONE = Deathlog_calculateMostDeadlyByZone(local_data) end
+			precompute_steps[#precompute_steps + 1] = function() pending.PRECOMPUTED_CAUSE_STATS = Deathlog_calculateCauseStats(local_data) end
+			precompute_steps[#precompute_steps + 1] = function() pending.PRECOMPUTED_PURGES = Deathlog_calculatePurges(deathlog_data) end
 		end
 	end
 
@@ -793,57 +820,72 @@ local function buildPrecomputeSteps(force)
 			local heatmap_skull_locs
 			precompute_steps[#precompute_steps + 1] = function()
 				heatmap_skull_locs = Deathlog_calculateSkullLocs(local_data)
-				deathlog_precomputed.DNLD_VERSION = cache_key
+				pending.DNLD_VERSION = cache_key
 			end
-			precompute_steps[#precompute_steps + 1] = function() deathlog_precomputed.HEATMAP_INTENSITY = Deathlog_calculateHeatmapIntensity(heatmap_skull_locs) end
-			precompute_steps[#precompute_steps + 1] = function() deathlog_precomputed.HEATMAP_INTENSITY_BY_CAUSE = Deathlog_calculateHeatmapIntensityByCause(heatmap_skull_locs) end
-			precompute_steps[#precompute_steps + 1] = function() deathlog_precomputed.HEATMAP_CREATURE_SUBSET = Deathlog_calculateHeatmapCreatureSubset(heatmap_skull_locs) end
+			precompute_steps[#precompute_steps + 1] = function() pending.HEATMAP_INTENSITY = Deathlog_calculateHeatmapIntensity(heatmap_skull_locs) end
+			precompute_steps[#precompute_steps + 1] = function() pending.HEATMAP_INTENSITY_BY_CAUSE = Deathlog_calculateHeatmapIntensityByCause(heatmap_skull_locs) end
+			precompute_steps[#precompute_steps + 1] = function() pending.HEATMAP_CREATURE_SUBSET = Deathlog_calculateHeatmapCreatureSubset(heatmap_skull_locs) end
 		end
+	end
 
+	if not (has_shipped_stats and has_shipped_heatmaps) then
 		precompute_steps[#precompute_steps + 1] = function()
-			DeathNotificationLibDataCopy.HEATMAP_INTENSITY = deathlog_precomputed.HEATMAP_INTENSITY
-			DeathNotificationLibDataCopy.HEATMAP_INTENSITY_BY_CAUSE = deathlog_precomputed.HEATMAP_INTENSITY_BY_CAUSE
-			DeathNotificationLibDataCopy.HEATMAP_CREATURE_SUBSET = deathlog_precomputed.HEATMAP_CREATURE_SUBSET
+			for field, result in pairs(pending) do deathlog_precomputed[field] = result end
+			if not has_shipped_stats then
+				DeathlogDataCopy.PRECOMPUTED_GENERAL_STATS = deathlog_precomputed.PRECOMPUTED_GENERAL_STATS
+				DeathlogDataCopy.PRECOMPUTED_LOG_NORMAL_PARAMS = deathlog_precomputed.PRECOMPUTED_LOG_NORMAL_PARAMS
+				DeathlogDataCopy.PRECOMPUTED_LOG_NORMAL_PARAMS_BY_CAUSE = deathlog_precomputed.PRECOMPUTED_LOG_NORMAL_PARAMS_BY_CAUSE
+				DeathlogDataCopy.PRECOMPUTED_KAPLAN_MEIER = deathlog_precomputed.PRECOMPUTED_KAPLAN_MEIER
+				DeathlogDataCopy.PRECOMPUTED_KAPLAN_MEIER_BY_CAUSE = deathlog_precomputed.PRECOMPUTED_KAPLAN_MEIER_BY_CAUSE
+				DeathlogDataCopy.PRECOMPUTED_MOST_DEADLY_BY_ZONE = deathlog_precomputed.PRECOMPUTED_MOST_DEADLY_BY_ZONE
+				DeathlogDataCopy.PRECOMPUTED_CAUSE_STATS = deathlog_precomputed.PRECOMPUTED_CAUSE_STATS
+				DeathlogDataCopy.PRECOMPUTED_PURGES = deathlog_precomputed.PRECOMPUTED_PURGES
+			end
+			if not has_shipped_heatmaps then
+				DeathNotificationLibDataCopy.HEATMAP_INTENSITY = deathlog_precomputed.HEATMAP_INTENSITY
+				DeathNotificationLibDataCopy.HEATMAP_INTENSITY_BY_CAUSE = deathlog_precomputed.HEATMAP_INTENSITY_BY_CAUSE
+				DeathNotificationLibDataCopy.HEATMAP_CREATURE_SUBSET = deathlog_precomputed.HEATMAP_CREATURE_SUBSET
+			end
 		end
 	end
 
 	return precompute_steps
 end
 
----@param steps function[]
----@param done function runs after the last step, or after a step errored
-local function runPrecompute(steps, done)
-	if #steps == 0 then
-		-- Cache is valid: run synchronously, no visible startup delay.
-		done()
-		return
-	end
-
-	-- Deathlog_YieldCheck() yields inside each step; one resume per frame stays under the script time limit.
+---@param force boolean
+---@param done fun(success: boolean) runs after the last step, or after a step errored
+local function runPrecompute(force, done)
+	-- Checking a large local log can also take several frames.
 	precompute_running = true
 	local co = coroutine.create(function()
+		local steps = buildPrecomputeSteps(force)
 		for i = 1, #steps do
 			steps[i]()
 		end
+		return #steps
 	end)
 
 	local function resumePrecompute()
 		if Deathlog_SetYieldActive then Deathlog_SetYieldActive(true) end
-		local ok, err = coroutine.resume(co)
+		local ok, result = coroutine.resume(co)
 		if Deathlog_SetYieldActive then Deathlog_SetYieldActive(false) end
 
 		if not ok then
 			-- Still finalize, on a fresh frame: widgets cope with a missing table.
 			precompute_running = false
-			geterrorhandler()(err)
-			C_Timer.After(0, done)
+			geterrorhandler()(result)
+			C_Timer.After(0, function() done(false) end)
 			return
 		end
 
 		if coroutine.status(co) == "dead" then
-			-- Finalize on its own frame: this one already spent budget on the last chunk.
 			precompute_running = false
-			C_Timer.After(0, done)
+			-- Bundled data requires no local work and can finish immediately.
+			if result == 0 then
+				done(true)
+			else
+				C_Timer.After(0, function() done(true) end)
+			end
 		else
 			C_Timer.After(0, resumePrecompute)
 		end
@@ -913,8 +955,7 @@ local function handleEvent(self, event, ...)
 
 		deathlog_settings["wow_project_id"] = WOW_PROJECT_ID
 		-- A copied PTR archive must stay marked even if opened on live.
-		if (type(IsPublicTestClient) == "function" and IsPublicTestClient() == true)
-			or (type(IsTestBuild) == "function" and IsTestBuild() == true) then
+		if Deathlog_isTestClient() then
 			deathlog_settings["is_ptr"] = true
 		end
 
@@ -928,9 +969,10 @@ local function handleEvent(self, event, ...)
 		deathlog_settings["DeathAlert"] = deathlog_settings["DeathAlert"] or {}
 		deathlog_settings["DeathAlert"]["death_alert_options_parent"] = "Deathlog"
 		deathlog_settings["DeathAlert"]["alertFilter"] = function(player_data)
-			if deathAlertWhitelist[player_data] then
-				deathAlertWhitelist[player_data] = nil
-				return false
+			local allowed = deathAlertAllowed[player_data]
+			if allowed ~= nil then
+				deathAlertAllowed[player_data] = nil
+				return not allowed
 			end
 
 			return deathlog_isFilteredEntry(player_data)
@@ -987,7 +1029,7 @@ local function handleEvent(self, event, ...)
 			end
 		end
 
-		runPrecompute(buildPrecomputeSteps(false), finalizePrecompute)
+		runPrecompute(false, finalizePrecompute)
 	end
 end
 
@@ -1092,16 +1134,20 @@ Deathlog_PrintVersions = printVersions
 
 local function recomputeLocalStats()
 	if Deathlog_HasShippedStats() and Deathlog_HasShippedHeatmaps() then
-		DEFAULT_CHAT_FRAME:AddMessage("|cffffd200Deathlog:|r statistics and heatmaps come from the bundled data, so there is nothing to recompute.")
+		DEFAULT_CHAT_FRAME:AddMessage("|cffffd200Deathlog|r  " .. Deathlog_L.recompute_shipped)
 		return
 	end
 	if precompute_running or not deathlog_initialized then
-		DEFAULT_CHAT_FRAME:AddMessage("|cffffd200Deathlog:|r statistics are still being computed. Try again in a moment.")
+		DEFAULT_CHAT_FRAME:AddMessage("|cffffd200Deathlog|r  " .. Deathlog_L.recompute_busy)
 		return
 	end
-	DEFAULT_CHAT_FRAME:AddMessage("|cffffd200Deathlog:|r recomputing statistics and heatmaps from your log...")
-	runPrecompute(buildPrecomputeSteps(true), function()
-		DEFAULT_CHAT_FRAME:AddMessage("|cffffd200Deathlog:|r statistics and heatmaps are up to date. Reopen the Deathlog window to see them.")
+	DEFAULT_CHAT_FRAME:AddMessage("|cffffd200Deathlog|r  " .. Deathlog_L.recompute_start)
+	runPrecompute(true, function(success)
+		if not success then
+			DEFAULT_CHAT_FRAME:AddMessage("|cffff5555Deathlog|r  " .. Deathlog_L.recompute_failed)
+			return
+		end
+		DEFAULT_CHAT_FRAME:AddMessage("|cffffd200Deathlog|r  " .. Deathlog_L.recompute_done)
 	end)
 end
 
@@ -1173,16 +1219,24 @@ local options = {
 		},
 		clear_cache_button = {
 			type = "execute",
-			name = "Clear cache",
-			desc = "WARNING: This will remove deathlog data.  Do this if your log is getting too long.  The data is stored at _classic_era_/WTF/Account/<your_account_name>/SavedVariables/Deathlog.lua.  Reload after doing this.",
+			name = Deathlog_L.cache_clear,
+			desc = Deathlog_L.cache_clear_desc,
+			confirm = true,
+			confirmText = Deathlog_L.cache_clear_confirm,
 			width = 1.3,
 			order = 2,
 			func = function()
-				wipe(deathlog_data)
-				wipe(deathlog_data_map)
-				if Deathlog_menuRefreshSearchResults then
-					Deathlog_menuRefreshSearchResults()
+				-- DNL keeps these two realm tables for query and sync until logout.
+				local current = Deathlog_realmKey()
+				for _, store in ipairs({ deathlog_data, deathlog_data_map }) do
+					for realm, rows in pairs(store) do
+						if type(rows) == "table" then wipe(rows) end
+						if realm ~= current then store[realm] = nil end
+					end
 				end
+				wipe(name_index)
+				Deathlog_clearEntryOrigins()
+				Deathlog_refreshAfterModeration()
 			end,
 		},
 		peer_reporting = {
@@ -1229,6 +1283,7 @@ local options = {
 			end,
 			set = function()
 				deathlog_settings["addonless_logging"] = not deathlog_settings["addonless_logging"]
+				Deathlog_refreshAfterModeration()
 			end,
 		},
 		auto_blizzard_deaths = {
@@ -1361,8 +1416,8 @@ local options = {
 		},
 		auto_refresh_search = {
 			type = "toggle",
-			name = "Auto-refresh search results",
-			desc = "When enabled, the Log tab automatically refreshes every 10 seconds so new deaths appear without reopening the UI. Only fires when on page 1 with no active filters.",
+			name = Deathlog_L.search_auto_refresh,
+			desc = Deathlog_L.search_auto_refresh_desc,
 			width = 1.3,
 			order = 55,
 			get = function()

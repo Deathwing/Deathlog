@@ -19,7 +19,7 @@
 ## Category-ruRU: Библиотеки
 ## Category-zhCN: 函数库
 ## Category-zhTW: 函式庫
-## Version: 10002
+## Version: 10003
 
 DeathlogData~Init.lua [AllowLoadGameType vanilla, tbc, camelot]
 Stats/stat_vanilla.lua [AllowLoadGameType vanilla]

@@ -42,6 +42,17 @@ DEATHLOG_STRINGS_ES = {
 	race_word = "Raza",
 	name_word = "Nombre",
 	reported_by_word = "Reportado por",
+	report_unavailable = "WoW no admite denuncias para esta entrada.",
+	cache_clear = "Vaciar caché",
+	cache_clear_desc = "Borra de la caché las muertes compartidas de todos los reinos. Se conservan el registro personal y las muertes archivadas.",
+	cache_clear_confirm = "¿Vaciar la caché de muertes compartidas de todos los reinos? Esta acción no se puede deshacer.",
+	search_auto_refresh = "Actualizar la búsqueda automáticamente",
+	search_auto_refresh_desc = "Actualiza la primera página de resultados cada 10 segundos sin cambiar los filtros.",
+	recompute_shipped = "El addon incluye las estadísticas y los mapas de calor. No hay nada que recalcular.",
+	recompute_busy = "Deathlog aún está calculando las estadísticas. Vuelve a intentarlo en unos instantes.",
+	recompute_start = "Actualizando las estadísticas y los mapas de calor a partir de tu registro…",
+	recompute_done = "Las estadísticas y los mapas de calor están al día. Vuelve a abrir Deathlog para verlos.",
+	recompute_failed = "No se han podido actualizar las estadísticas y los mapas de calor. Vuelve a ejecutar /dl recompute.",
 	show_heatmap = "Mapa de calor",
 	-- tables
 	tab_table = {

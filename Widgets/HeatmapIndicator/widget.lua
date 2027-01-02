@@ -45,33 +45,25 @@ heatmap_indicator_frame.numeric_text:SetParent(heatmap_indicator_frame)
 heatmap_indicator_frame.numeric_text:SetPoint("BOTTOM", heatmap_indicator_frame, "BOTTOM", 0, 0)
 heatmap_indicator_frame.numeric_text:Show()
 
+local function currentIntensity()
+	local map = C_Map.GetBestMapForUnit("player")
+	if Deathlog_isSecret(map) or not map then return end
+	local heatmap = Deathlog_GetHeatmapIntensityForSourceKind(Deathlog_GetWidgetSourceKind(widget_name))
+	local cells = heatmap and heatmap[map]
+	if not cells then return end
+	local pos = C_Map.GetPlayerMapPosition(map, "player")
+	if Deathlog_isSecret(pos) or not pos then return end
+	local x, y = pos.x, pos.y
+	if Deathlog_isSecret(x) or Deathlog_isSecret(y) or type(x) ~= "number" or type(y) ~= "number" then return end
+	local column = cells[ceil(x * 100)]
+	return column and column[ceil(y * 100)]
+end
+
 local function startUpdate()
 	if heatmap_indicator_frame.ticker == nil then
 		heatmap_indicator_frame.ticker = C_Timer.NewTicker(1, function()
-			local precomputed_heatmap_intensity = Deathlog_GetHeatmapIntensityForSourceKind(
-				Deathlog_GetWidgetSourceKind(widget_name)
-			)
-			local map = C_Map.GetBestMapForUnit("player")
-			local instance_id = nil
-			local position = nil
-			if map then
-				if precomputed_heatmap_intensity == nil or precomputed_heatmap_intensity[map] == nil then
-					return
-				end
-				position = C_Map.GetPlayerMapPosition(map, "player")
-				if not position then
-					return
-				end
-				local x = ceil(position.x * 100)
-				local y = ceil(position.y * 100)
-				if precomputed_heatmap_intensity[map][x] == nil then
-					return
-				end
-				local intensity = precomputed_heatmap_intensity[map][x][y]
-				if intensity == nil then
-					return
-				end
-
+			local intensity = currentIntensity()
+			if intensity then
 				if intensity < 0.1 then
 					heatmap_indicator_frame.tex:SetVertexColor(1, 1, 1, 1)
 				elseif intensity < 0.25 then
@@ -119,17 +111,6 @@ heatmap_indicator_frame:SetScript("OnDragStop", function(self)
 	deathlog_settings[widget_name]["pos_y"] = y - py
 	-- heatmap_indicator_frame.tex:SetPoint("CENTER", heatmap_indicator_frame, "CENTER", 10, -10)
 end)
-
-local function getLoc()
-	local map = C_Map.GetBestMapForUnit("player")
-	local instance_id = nil
-	local position = nil
-	if map then
-		position = C_Map.GetPlayerMapPosition(map, "player")
-		return map, position
-	end
-	return nil, nil
-end
 
 local defaults = {
 	["enable"] = false,

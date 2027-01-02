@@ -23,7 +23,6 @@ local deathlog_class_colors = DeathNotificationLib.CLASS_ID_TO_COLOR
 
 local MAX_PLAYER_LEVEL = DeathNotificationLib.MAX_PLAYER_LEVEL
 local ace_refresh_timer_handle = nil
-local entry_cache = {}
 local font_handle = nil
 local class_bg_tex = nil
 
@@ -724,7 +723,7 @@ local function setupRowEntries()
 				end
 				_entry:select()
 				if IsShiftKeyDown() then
-					C_FriendList.SendWho(_entry["player_data"]["name"])
+					C_FriendList.SendWho(Deathlog_getEntryChatName(_entry.player_data))
 				end
 			elseif click_type == "RightButton" then
 				death_tomb_frame.map_id = _entry["player_data"]["map_id"]
@@ -734,7 +733,7 @@ local function setupRowEntries()
                 else
                     death_tomb_frame.coordinates = nil
                 end
-				death_tomb_frame.clicked_name = Deathlog_IS_FOREVER and Deathlog_getEntryChatName(_entry["player_data"]) or _entry["player_data"]["name"]
+				death_tomb_frame.clicked_name = Deathlog_getEntryChatName(_entry.player_data)
 				death_tomb_frame.clicked_player_data = _entry["player_data"]
 
 				if not _G["WPDemoContextMenu"] then
@@ -781,7 +780,6 @@ local function clearVisibleEntries()
 		row_entry[selected]:deselect()
 	end
 	selected = nil
-	entry_cache = {}
 	for _, widget in pairs(row_entry) do
 		widget.player_data = nil
 		for _, font_string in pairs(widget.font_strings) do
@@ -790,55 +788,59 @@ local function clearVisibleEntries()
 	end
 end
 
-function Deathlog_minilog_refreshEntries()
-	if loaded == false then
-		return
+local function passesMiniLogFilters(player_data)
+	local ws = deathlog_settings[widget_name]
+	if not ws then return true end
+	local level = tonumber(player_data["level"])
+	if level and (level < (ws.min_lvl or 1) or level > (ws.max_lvl or DeathNotificationLib.MAX_PLAYER_LEVEL)) then
+		return false
 	end
+	if ws.filter_mode and ws.filter_mode ~= "all" and not DeathNotificationLib.PassesGuildFilterMode(player_data, ws.filter_mode) then
+		return false
+	end
+	return not ws.source_kind or ws.source_kind == "all" or Deathlog_SourceMatchesKind(player_data, ws.source_kind)
+end
 
+local function shouldDisplayEntry(player_data)
+	-- The settings preview has no date.
+	return (not player_data.date or Deathlog_shouldShowEntry(player_data)) and passesMiniLogFilters(player_data)
+end
+
+function Deathlog_minilog_refreshEntries()
+	if not loaded then return end
 	clearVisibleEntries()
-	-- Only the first #row_entry entries are ever read below, so ask for just those.
 	local data = deathlog_data or {}
-	local ordered_entries = DeathlogOrderByFast(Deathlog_IS_FOREVER and Deathlog_foreverLogView(data) or data, #row_entry)
-	local max_visible_entries = math.min(#ordered_entries, #row_entry)
-	for i = max_visible_entries, 1, -1 do
-		Deathlog_widget_minilog_createEntry(ordered_entries[i])
+	if Deathlog_IS_FOREVER then data = Deathlog_foreverLogView(data) end
+	local ordered = DeathlogOrderByFast(data, #row_entry, passesMiniLogFilters)
+	for i, entry in ipairs(ordered) do
+		setEntry(entry, row_entry[#row_entry + 1 - i])
+	end
+end
+
+-- Keep the tooltip and report menu on the same row when a victim corrects a witness.
+function Deathlog_minilog_replaceEntry(previous, current)
+	if not loaded then return end
+	for _, row in ipairs(row_entry) do
+		if row.player_data == previous then
+			if shouldDisplayEntry(current) then
+				setEntry(current, row)
+			else
+				Deathlog_minilog_refreshEntries()
+			end
+			return
+		end
+	end
+	if not shouldDisplayEntry(previous) and shouldDisplayEntry(current) then
+		Deathlog_minilog_refreshEntries()
 	end
 end
 
 function Deathlog_widget_minilog_createEntry(player_data)
-	local cache_key = player_data.name
-	if entry_cache[cache_key] then
-		return
+	if not loaded or not shouldDisplayEntry(player_data) then return end
+	-- A second realm or another death can have the same character name.
+	for _, row in ipairs(row_entry) do
+		if row.player_data == player_data then return end
 	end
-	-- The settings test entry has no date.
-	if player_data["date"] and Deathlog_predatesForever(player_data["date"]) then
-		return
-	end
-	local ws = deathlog_settings[widget_name]
-	if
-		ws
-		and player_data["level"]
-		and (
-			tonumber(player_data["level"]) < (ws["min_lvl"] or 1)
-			or tonumber(player_data["level"]) > (ws["max_lvl"] or 60)
-		)
-	then
-		return
-	end
-
-	-- Guild filter check (using DeathNotificationLib)
-	if ws then
-		local filter_mode = ws["filter_mode"] or "all"
-		if not DeathNotificationLib.PassesGuildFilterMode(player_data, filter_mode) then
-			return
-		end
-	end
-
-	if ws and not Deathlog_SourceMatchesKind(player_data, Deathlog_GetWidgetSourceKind(widget_name)) then
-		return
-	end
-
-	entry_cache[cache_key] = 1
 
 	for i = 1, 19 do
 		if row_entry[i + 1].player_data ~= nil then

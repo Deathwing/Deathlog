@@ -42,6 +42,17 @@ DEATHLOG_STRINGS_CN = {
 	race_word = "种族",
 	name_word = "名字",
 	reported_by_word = "举报者",
+	report_unavailable = "无法在《魔兽世界》中举报这条记录。",
+	cache_clear = "清空缓存",
+	cache_clear_desc = "清除所有服务器的共享死亡记录缓存。个人日志和已归档的死亡记录将保留。",
+	cache_clear_confirm = "确定要清空所有服务器的共享死亡记录缓存吗？此操作无法撤销。",
+	search_auto_refresh = "自动刷新搜索结果",
+	search_auto_refresh_desc = "每 10 秒刷新一次搜索结果的第一页，并保留当前筛选条件。",
+	recompute_shipped = "插件已包含统计数据和热力图，无需重新计算。",
+	recompute_busy = "Deathlog 仍在计算统计数据，请稍后再试。",
+	recompute_start = "正在根据你的日志更新统计数据和热力图…",
+	recompute_done = "统计数据和热力图已更新。重新打开 Deathlog 即可查看。",
+	recompute_failed = "无法更新统计数据和热力图，请重新输入 /dl recompute。",
 	show_heatmap = "热力图",
 	-- tables
 	tab_table = {

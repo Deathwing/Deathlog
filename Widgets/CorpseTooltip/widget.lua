@@ -22,54 +22,50 @@ local widget_name = "Corpse Tooltip"
 
 local timer_handle = nil
 
--- Build a Lua pattern from Blizzard's localized CORPSE_TOOLTIP ("Corpse of %s")
-local corpse_pattern = string.gsub(CORPSE_TOOLTIP, "%%s", "(.+)")
+local function enabled()
+	local settings = deathlog_settings and deathlog_settings[widget_name]
+	return settings and settings.enable_ctt
+end
+
+-- Keep punctuation around the localized player name literal.
+local prefix, suffix = CORPSE_TOOLTIP:gsub("%%1%$s", "%%s"):match("^(.-)%%s(.*)$")
+local function showCorpse()
+	timer_handle = nil
+	if not enabled() or not GameTooltip:IsShown() then return end
+	local text = GameTooltipTextLeft1:GetText()
+	if Deathlog_isSecret(text) or type(text) ~= "string" then return end
+	if text:sub(1, #prefix) ~= prefix or text:sub(#text - #suffix + 1) ~= suffix then return end
+	local name = text:sub(#prefix + 1, #text - #suffix)
+	local entry
+	if Deathlog_IS_FOREVER then
+		entry = Deathlog_findEntryByName(name)
+	else
+		local realm = Deathlog_realmKey()
+		local index = deathlog_data_map[realm]
+		if index and deathlog_data[realm] then entry = deathlog_data[realm][index[name]] end
+	end
+	if entry then
+		Deathlog_setTooltipFromEntry(entry)
+		GameTooltip:Show()
+	end
+end
 
 local function checkForEntryAndSetTooltip()
-	if timer_handle then
-		timer_handle:Cancel()
-	end
-	timer_handle = C_Timer.NewTimer(0.1, function()
-		local text = _G["GameTooltipTextLeft1"]:GetText()
-		if text ~= nil and not Deathlog_isSecret(text) then
-			local _name = string.match(text, corpse_pattern)
-			if _name and Deathlog_IS_FOREVER then
-				local _entry = Deathlog_findEntryByName(_name)
-				if _entry then
-					Deathlog_setTooltipFromEntry(_entry)
-					GameTooltip:Show()
-				end
-			elseif _name then
-				local realmName = Deathlog_realmKey()
-				if deathlog_data[realmName] and deathlog_data_map[realmName] and deathlog_data_map[realmName][_name] then
-					local _entry = deathlog_data[realmName][deathlog_data_map[realmName][_name]]
-					Deathlog_setTooltipFromEntry(_entry)
-					GameTooltip:Show()
-				end
-			end
-		end
-	end)
+	if not enabled() then return end
+	if timer_handle then timer_handle:Cancel() end
+	timer_handle = C_Timer.NewTimer(0.1, showCorpse)
 end
+
 function Deathlog_activateCorpseTooltip()
-	if loaded_ctt == false and deathlog_settings[widget_name] and deathlog_settings[widget_name]["enable_ctt"] then
-		GameTooltip:HookScript("OnTooltipCleared", function(self, button)
-			checkForEntryAndSetTooltip()
-		end)
-		GameTooltip:HookScript("OnShow", function(self, button)
-			checkForEntryAndSetTooltip()
-		end)
-	end
+	if loaded_ctt or not prefix or not enabled() then return end
+	GameTooltip:HookScript("OnTooltipCleared", checkForEntryAndSetTooltip)
+	GameTooltip:HookScript("OnShow", checkForEntryAndSetTooltip)
 	loaded_ctt = true
 end
 
-local function handleEvent(self, event, ...)
-	if loaded_ctt == false and deathlog_settings[widget_name] and deathlog_settings[widget_name]["enable_ctt"] then
-		Deathlog_activateCorpseTooltip()
-	end
-end
 local event_handler = CreateFrame("frame")
 event_handler:RegisterEvent("PLAYER_ENTERING_WORLD")
-event_handler:SetScript("OnEvent", handleEvent)
+event_handler:SetScript("OnEvent", Deathlog_activateCorpseTooltip)
 
 local defaults = {
 	["enable_ctt"] = true,

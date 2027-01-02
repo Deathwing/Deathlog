@@ -103,7 +103,7 @@ function Deathlog_personalEntryRealm(entry)
 	return type(extra) == "table" and extra["realm"] or Deathlog_realmKey()
 end
 
---- Reports of the same character, realm, guild and level dated this close are one death.
+--- Reports of a broadcast death can have slightly different timestamps.
 local SAME_DEATH_WINDOW = 10
 local MARKS = { "mirror", "broadcast" }
 
@@ -120,11 +120,14 @@ local function hasKiller(entry)
 	return source ~= nil and source ~= -1
 end
 
---- What the checksum covers, with the level kept when the killer is unknown, plus the realm.
+--- Personal-only reports come from one clock. DNL already filters repeat events.
 ---@param entry table
 ---@return string
 local function deathIdentity(entry)
+	local extra = entry["extra_data"]
+	local shared = type(extra) == "table" and (extra["broadcast"] or extra["mirror"])
 	return tostring(entry["name"]) .. "\0" .. Deathlog_personalEntryRealm(entry) .. "\0" .. (entry["guild"] or "") .. "\0" .. (tonumber(entry["level"]) or 0)
+		.. (shared and "" or "\0" .. entryDate(entry))
 end
 
 ---@param player_data PlayerData  realm already set
@@ -276,7 +279,10 @@ end
 --- HookOnSelfDeath callback: keeps the player's broadcast death at once, so it stays even if the shared log never gets it.
 ---@param player_data PlayerData  DNL broadcasts this table, so it is left untouched
 function Deathlog_noteOwnDeath(player_data)
-	own_death = { date = tonumber(player_data["date"]) or GetServerTime(), level = tonumber(player_data["level"]) or 0 }
+	own_death = {
+		date = tonumber(player_data.date) or GetServerTime(), level = tonumber(player_data.level) or 0,
+		name = player_data.name, class_id = player_data.class_id, race_id = player_data.race_id,
+	}
 	if not (Deathlog_isPersonalLogAvailable() and Deathlog_isPersonalLogEnabled()) then return end
 	-- DNL's dev self-tests fire the hook on a living player.
 	if not UnitIsDeadOrGhost("player") then return end
@@ -298,7 +304,7 @@ local function markBroadcastDeath(player_data)
 	for _, entry in pairs(deathlog_personal_data) do
 		local extra = entry["extra_data"]
 		if type(extra) == "table" and extra["broadcast"] and not extra["mirror"] and entry["name"] == player_data["name"]
-			and Deathlog_personalEntryRealm(entry) == realm
+			and Deathlog_personalEntryRealm(entry) == realm and not DeathNotificationLib.IsOtherPlayer(entry, player_data)
 		then
 			local diff = math.abs(date - (tonumber(entry["date"]) or 0))
 			if diff <= DeathNotificationLib.GetDedupWindow(math.max(level, tonumber(entry["level"]) or 0)) and (not best_diff or diff < best_diff) then
@@ -337,6 +343,7 @@ function Deathlog_mirrorOwnDeath(player_data, checksum, source)
 	local level = tonumber(player_data["level"]) or 0
 	local date = tonumber(player_data["date"]) or GetServerTime()
 	if own_death and name and name == DeathNotificationLib.UnitFullName("player") and MIRROR_SOURCES[source] and Deathlog_isPersonalLogAvailable() and Deathlog_isPersonalLogEnabled()
+		and not DeathNotificationLib.IsOtherPlayer(own_death, player_data)
 		and math.abs(date - own_death.date) <= DeathNotificationLib.GetDedupWindow(math.max(level, own_death.level))
 	then
 		own_death.key = Deathlog_addPersonalEntry(copyEntry(player_data, "mirror"), checksum, own_death.key)

@@ -584,36 +584,36 @@ function Deathlog_WatchList()
 	return watch_list_frame
 end
 
--- Reactive watchlist death detection -----------------------------------------
--- Fires for every incoming death (sync manager, peer broadcast, query, etc.)
--- and checks whether the dead player was on the watchlist.
-local function onWatchlistDeath(player)
-	local entry = player and Deathlog_watchlistEntry(player.name)
-	if not entry then return end
+-- Record corrections and historical imports silently so a reload won't announce them.
+local function watchlistDeath(player, message)
+	local entry = Deathlog_watchlistEntry(player.name)
+	local date = tonumber(player.date)
+	if not entry or not date then return end
+	local realm = Deathlog_realmKey()
+	entry.last_death = entry.last_death or {}
+	if date <= (entry.last_death[realm] or 0) then return end
+	entry.last_death[realm] = date
+	if not message or not Deathlog_shouldShowEntry(player) then return end
 	entry.last_checked = GetServerTime()
-	print("|cffff0000[Deathlog Watchlist]|r " .. (entry.Icon or "") .. " " .. player.name .. " has died!")
+	print("|cffff0000[Deathlog Watchlist]|r " .. (entry.Icon or "") .. " " .. player.name .. message)
 end
 
--- On login: scan for deaths that occurred while offline, then register the
--- reactive hook so future deaths from any source are caught automatically.
+function Deathlog_recordWatchlistDeath(player, notify)
+	if next(deathlog_watchlist_entries) then
+		watchlistDeath(player, notify and " has died!")
+	end
+end
+
 local watchlist_event_handler = CreateFrame("Frame")
 watchlist_event_handler:RegisterEvent("PLAYER_ENTERING_WORLD")
-watchlist_event_handler:SetScript("OnEvent", function(self, event)
-	-- Small delay so deathlog.lua's PLAYER_ENTERING_WORLD has time to
-	-- initialise deathlog_data_map and call AttachAddon first.
+watchlist_event_handler:SetScript("OnEvent", function(self)
+	self:UnregisterEvent("PLAYER_ENTERING_WORLD")
 	C_Timer.After(4, function()
-		-- 1) Offline-death check: scan the local DB for any watched names
-		for _name, entry in pairs(deathlog_watchlist_entries) do
-			if isDead(_name) then
-				local icon = entry["Icon"] or ""
-				print("|cffff0000[Deathlog Watchlist]|r " .. icon .. " " .. _name .. " died while you were away!")
+		for name in pairs(deathlog_watchlist_entries) do
+			local player = Deathlog_findEntryByName(name)
+			if player and not Deathlog_isSenderIgnored(Deathlog_getEntrySenderForData(player)) then
+				watchlistDeath(player, " died while you were away!")
 			end
 		end
-
-		-- 2) Register reactive hook for all future deaths (sync, broadcast, etc.)
-		DeathNotificationLib.HookOnNewEntry(function(_player_data, _checksum, num_peer_checks, in_guild, source)
-			onWatchlistDeath(_player_data)
-		end)
 	end)
-	self:UnregisterEvent("PLAYER_ENTERING_WORLD")
 end)

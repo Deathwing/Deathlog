@@ -2,6 +2,15 @@
 
 All notable changes to Deathlog will be documented in this file.
 
+## [v0.7.5](https://github.com/Deathwing/Deathlog/releases/tag/v0.7.5) (2027-01-02)
+
+- Dying again soon after a resurrection now counts as a separate death in your personal log.
+- Late reports update the killer, location and sender in the mini log without a second alert.
+- Search keeps your filters when you switch tabs. The current zone filter also works in battlegrounds when your position is hidden.
+- Reports and ignores target the correct witness when a character name is reused. Ignored senders stay silent.
+- Corpse tooltips stay closed when you move the mouse away.
+- In Forever, background lookups no longer open Looking for Group or redirect your next /who.
+
 ## [v0.7.4](https://github.com/Deathwing/Deathlog/releases/tag/v0.7.4) (2026-12-28)
 
 ### WoW Forever

@@ -104,6 +104,13 @@ function Deathlog_settleRealmKey()
 	forever_region = foreverRegion() or "?"
 end
 
+--- The current client, independent of any copied archive.
+---@return boolean
+function Deathlog_isTestClient()
+	return (type(IsPublicTestClient) == "function" and IsPublicTestClient() == true)
+		or (type(IsTestBuild) == "function" and IsTestBuild() == true)
+end
+
 local FOREVER_REGION_NAMES = { US = "Americas", OCE = "Oceania", EU = "Europe", TW = "Taiwan", CN = "Mainland China", KR = "Korea", ["?"] = "Unknown region" }
 
 --- "Americas Hardcore" for a Forever key, region first so a narrow dropdown still shows it; a Classic realm name is returned as is.
@@ -115,7 +122,8 @@ function Deathlog_realmLabel(key)
 	if not region or (rest ~= "" and rest ~= " HC") or not (region == "?" or Deathlog_foreverRegionCode(region)) then
 		return key
 	end
-	return (FOREVER_REGION_NAMES[region] or region) .. (rest == " HC" and " Hardcore" or "")
+	local label = region == "?" and Deathlog_isTestClient() and "PTR" or FOREVER_REGION_NAMES[region] or region
+	return label .. (rest == " HC" and " Hardcore" or "")
 end
 
 --- Watch-list names are stored as entered, including capitalization.
@@ -489,6 +497,7 @@ if Deathlog_EXPANSION_LEVEL >= 1 then
 	zone_parent_map[1950] = 1414 -- Bloodmyst Isle (attached to Kalimdor)
 	zone_parent_map[1954] = 1415 -- Silvermoon City (attached to EK)
 	zone_parent_map[1947] = 1414 -- The Exodar (attached to Kalimdor)
+	zone_parent_map[1957] = 1415 -- Isle of Quel'Danas
 	
 	-- Outland zones parent to Outland
 	zone_parent_map[1944] = 1945 -- Hellfire Peninsula
@@ -499,7 +508,7 @@ if Deathlog_EXPANSION_LEVEL >= 1 then
 	zone_parent_map[1952] = 1945 -- Terokkar Forest
 	zone_parent_map[1953] = 1945 -- Netherstorm
 	zone_parent_map[1955] = 1945 -- Shattrath City
-	zone_parent_map[1957] = 1945 -- Isle of Quel'Danas
+	zone_parent_map[1956] = 1945 -- Eye of the Storm
 end
 
 -- Get all ancestor zone IDs for a given zone (including the zone itself)
@@ -901,6 +910,28 @@ local function generate_player_metadata(metadata_list)
 	return metadata
 end
 
+-- A zero on one axis can be a real edge. The pair 0,0 is the missing-position marker.
+local function statsPosition(pos)
+	if type(pos) ~= "string" and type(pos) ~= "table" then return end
+	local x, y = Deathlog_parseMapPos(pos)
+	x, y = tonumber(x), tonumber(y)
+	if x and y and x >= 0 and x <= 1.01 and y >= 0 and y <= 1.01 and (x ~= 0 or y ~= 0) then
+		return x, y
+	end
+end
+
+-- An interior UI map can share another dungeon's instance ID. For merged records
+-- prefer a usable outdoor position, as the data builder does.
+local function statsLocation(entry)
+	local map_id = tonumber(entry.map_id)
+	local instance_id = tonumber(entry.instance_id)
+	local dungeon = DeathNotificationLib.ZONE_TO_INSTANCE and DeathNotificationLib.ZONE_TO_INSTANCE[map_id]
+	if not all_instance_id_set[instance_id] then instance_id = dungeon end
+	if not all_instance_id_set[instance_id] then return map_id or tonumber(entry.instance_id) end
+	if map_id and not dungeon and statsPosition(entry.map_pos) then return map_id end
+	return instance_id, instance_id
+end
+
 --- Returns true if the entry should be visible given the current settings.
 --- Addonless entries (no class_id, no race_id) are hidden when addonless_logging
 --- is disabled, preventing synced low-quality entries from cluttering the view.
@@ -919,8 +950,8 @@ function Deathlog_shouldShowEntry(entry)
 		return false
 	end
 	-- Filter entries below instance minimum level
-	local iid = entry["instance_id"]
-	if iid and entry["level"] then
+	if entry.level then
+		local _, iid = statsLocation(entry)
 		local min_lvl = instance_min_levels[iid]
 		if min_lvl and entry["level"] < min_lvl then
 			return false
@@ -949,16 +980,18 @@ function Deathlog_getEntryRealm(entry)
 	return (entry and entry_realm[entry]) or Deathlog_realmKey()
 end
 
---- The name to whisper or ignore: Name-Realm when the death happened on another realm, "First Surname" on Forever.
----@param entry table|nil
----@return string|nil
-function Deathlog_getEntryChatName(entry)
-	local name = entry and entry["name"]
-	if not name then return nil end
-	if Deathlog_IS_FOREVER then return name end
+local function entryChatName(entry, name)
+	if not name or Deathlog_IS_FOREVER then return name end
 	local realm = Deathlog_getEntryRealm(entry)
 	if realm == Deathlog_realmKey() then return name end
 	return name .. "-" .. realm:gsub("[%s%-]", "")
+end
+
+--- Name-Realm for a different realm, "First Surname" on Forever.
+---@param entry table|nil
+---@return string|nil
+function Deathlog_getEntryChatName(entry)
+	return entryChatName(entry, entry and entry["name"])
 end
 
 --- Format a death count for a narrow table cell. Counts below 100k stay
@@ -1062,47 +1095,31 @@ local DEATHLOG_TOPN_LINEAR_LIMIT = 200
 -- Lua->C->Lua call. Sorting the distinct dates instead keeps the sorted set
 -- tiny AND uses table.sort's DEFAULT (C-level) numeric comparator with no Lua
 -- callback, so the watchdog is never hit even for the whole database.
-function DeathlogOrderByFast(_deathlog, limit)
-	local list = {}
-	local dates = {}
-	local n = 0
-	for _, entry_tbl in pairs(_deathlog) do
+function DeathlogOrderByFast(_deathlog, limit, accepts)
+	local list, dates, n = {}, {}, 0
+	local small = limit and limit > 0 and limit <= DEATHLOG_TOPN_LINEAR_LIMIT
+	local current_realm = Deathlog_realmKey()
+	for realm, entry_tbl in pairs(_deathlog) do
+		-- Unfiltered lists bypass DeathlogFilter. Archive groups use numeric keys and already have a realm.
+		local foreign = type(realm) == "string" and realm ~= current_realm and realm ~= Deathlog_PERSONAL_LOG_KEY
 		for _, v in pairs(entry_tbl) do
-			if Deathlog_shouldShowEntry(v) then
-				n = n + 1
-				list[n] = v
-				dates[n] = tonumber(v.date) or 0
-			end
-		end
-	end
-
-	if limit and limit > 0 and limit < n and limit <= DEATHLOG_TOPN_LINEAR_LIMIT then
-		-- Keep a small list of the newest entries, held sorted descending by insertion.
-		local top = {}
-		local top_dates = {}
-		local count = 0
-		for i = 1, n do
-			local date = dates[i]
-			local insert = false
-			if count < limit then
-				count = count + 1
-				insert = true
-			elseif date > top_dates[count] then
-				insert = true
-			end
-			if insert then
-				local pos = count
-				while pos > 1 and top_dates[pos - 1] < date do
-					top[pos] = top[pos - 1]
-					top_dates[pos] = top_dates[pos - 1]
-					pos = pos - 1
+			local date = tonumber(v.date) or 0
+			-- Once the Mini Log is full, older rows cannot qualify even if their guild and source match.
+			if (not small or n < limit or date > dates[n]) and Deathlog_shouldShowEntry(v) and (not accepts or accepts(v)) then
+				if foreign then entry_realm[v] = realm end
+				if not small or n < limit then n = n + 1 end
+				local pos = n
+				if small then
+					while pos > 1 and dates[pos - 1] < date do
+						list[pos], dates[pos] = list[pos - 1], dates[pos - 1]
+						pos = pos - 1
+					end
 				end
-				top[pos] = list[i]
-				top_dates[pos] = date
+				list[pos], dates[pos] = v, date
 			end
 		end
-		return top
 	end
+	if small then return list end
 
 	-- Bucket entries by date, then sort only the distinct dates.
 	local buckets = {}
@@ -1286,8 +1303,7 @@ local function updateEntry(stats_leaf, entry)
 	stats_leaf["sum_lvl"] = stats_leaf["sum_lvl"] + entry["level"]
 end
 
-local function updateStats(stats, server_name, entry)
-	local entry_map_id = entry["map_id"] or entry["instance_id"] or "all"
+local function updateStats(stats, server_name, entry, entry_map_id, iid)
 	local source_id = tonumber(entry["source_id"]) or "all"
 	
 	-- Get all zones this entry should contribute to (zone + all ancestors)
@@ -1313,8 +1329,7 @@ local function updateStats(stats, server_name, entry)
 	end
 
 	-- Aggregate into "all instances" bucket if this is an instance death
-	local iid = entry["instance_id"]
-	if iid and all_instance_id_set[iid] then
+	if iid then
 		local aid = Deathlog_ALL_INSTANCES_ID
 		updateEntry(stats["all"][aid]["all"]["all"], entry)
 		updateEntry(stats["all"][aid][entry["class_id"]]["all"], entry)
@@ -1323,8 +1338,7 @@ local function updateStats(stats, server_name, entry)
 	end
 end
 
-local function instantiateIfMissing(_stats, server_name, entry, _metadata_list)
-	local entry_map_id = entry["map_id"] or entry["instance_id"] or "all"
+local function instantiateIfMissing(_stats, server_name, entry, _metadata_list, entry_map_id, iid)
 	local class_id = entry["class_id"] or "all"
 	local source_id = tonumber(entry["source_id"]) or "all"
 	
@@ -1385,8 +1399,7 @@ local function instantiateIfMissing(_stats, server_name, entry, _metadata_list)
 	end
 
 	-- Ensure "all instances" aggregation bucket exists for instance deaths
-	local iid = entry["instance_id"]
-	if iid and all_instance_id_set[iid] then
+	if iid then
 		local aid = Deathlog_ALL_INSTANCES_ID
 		if _stats["all"][aid] == nil then
 			_stats["all"][aid] = {
@@ -1440,10 +1453,9 @@ function Deathlog_calculate_statistics(_deathlog_data)
 	for server_name, entry_tbl in pairs(_deathlog_data) do
 		for checksum, entry in pairs(entry_tbl) do
 			if Deathlog_shouldShowEntry(entry) and entry["class_id"] then
-				instantiateIfMissing(stats, server_name, entry, metadata_list)
-
-				local map_id = entry["map_id"] or entry["instance_id"] or "all"
-				updateStats(stats, server_name, entry)
+				local map_id, instance_id = statsLocation(entry)
+				instantiateIfMissing(stats, server_name, entry, metadata_list, map_id, instance_id)
+				updateStats(stats, server_name, entry, map_id, instance_id)
 				Deathlog_YieldCheck()
 			end
 		end
@@ -1545,7 +1557,7 @@ function Deathlog_calculateLogNormalParameters(_deathlog_data)
 					bucketLevel("all", class_id, level)
 
 					-- The entry's own zone and all its container ancestors.
-					local entry_map_id = entry["map_id"] or entry["instance_id"]
+					local entry_map_id, iid = statsLocation(entry)
 					if entry_map_id then
 						local ancestors = Deathlog_get_zone_ancestors(entry_map_id)
 						for _, zone_id in ipairs(ancestors) do
@@ -1556,8 +1568,7 @@ function Deathlog_calculateLogNormalParameters(_deathlog_data)
 					end
 
 					-- "all instances" aggregate bucket for instance deaths.
-					local iid = entry["instance_id"]
-					if iid and all_instance_id_set[iid] then
+					if iid then
 						bucketLevel(Deathlog_ALL_INSTANCES_ID, class_id, level)
 					end
 				end
@@ -1633,20 +1644,16 @@ end
 -- Structure: result[zone_id][creature_id] = rank (1-10)
 function Deathlog_calculateMostDeadlyByZone(_deathlog_data)
 	local creature_deaths_by_zone = { ["all"] = {} }
-	local zone_to_instance = DeathNotificationLib.ZONE_TO_INSTANCE or {}
 
 	for _, entry_tbl in pairs(_deathlog_data) do
 		for _, v in pairs(entry_tbl) do
 			Deathlog_YieldCheck()
 			local source_id = tonumber(v["source_id"])
-			if source_id then
+			if source_id and Deathlog_shouldShowEntry(v) then
 				-- Count for "all" zones
 				creature_deaths_by_zone["all"][source_id] = (creature_deaths_by_zone["all"][source_id] or 0) + 1
 
-				-- Match shipped rankings. An interior UI map can share its number
-				-- with an unrelated instance, so count the dungeon under its ID.
-				local instance_id = v["instance_id"] or zone_to_instance[v["map_id"]]
-				local map_id = all_instance_id_set[instance_id] and instance_id or v["map_id"]
+				local map_id, instance_id = statsLocation(v)
 				if map_id then
 					local ancestors = Deathlog_get_zone_ancestors(map_id)
 					for _, zone_id in ipairs(ancestors) do
@@ -1660,7 +1667,7 @@ function Deathlog_calculateMostDeadlyByZone(_deathlog_data)
 				end
 
 				-- Aggregate into "all instances" bucket
-				if instance_id and all_instance_id_set[instance_id] then
+				if instance_id then
 					if creature_deaths_by_zone[Deathlog_ALL_INSTANCES_ID] == nil then
 						creature_deaths_by_zone[Deathlog_ALL_INSTANCES_ID] = {}
 					end
@@ -1746,7 +1753,7 @@ function Deathlog_calculateCauseStats(_deathlog_data)
 				Deathlog_YieldCheck()
 				local source_id = tonumber(entry["source_id"])
 				local kind = Deathlog_GetSourceKind(source_id)
-				local entry_map_id = entry["map_id"] or entry["instance_id"] or "all"
+				local entry_map_id, instance_id = statsLocation(entry)
 				local zones_to_update = Deathlog_get_zone_ancestors(entry_map_id)
 
 				for _, zone_id in ipairs(zones_to_update) do
@@ -1754,8 +1761,7 @@ function Deathlog_calculateCauseStats(_deathlog_data)
 					updateCauseStatsEntry(cause_stats_entry, source_id, kind)
 				end
 
-				local instance_id = entry["instance_id"]
-				if instance_id and all_instance_id_set[instance_id] then
+				if instance_id then
 					local all_instances_entry = ensureCauseStatsEntry(cause_stats, Deathlog_ALL_INSTANCES_ID)
 					updateCauseStatsEntry(all_instances_entry, source_id, kind)
 				end
@@ -1801,10 +1807,17 @@ local function isAttributableSource(source)
 	return ATTRIBUTABLE_SOURCES[source] == true
 end
 
--- Session-only: stored key -> checksum DNL recorded the origin under. Merges
--- store the row under a different key than DNL's, and the chat line ID for
--- "Report message" lives only in DNL's session registry under DNL's checksum.
-local dnl_checksum_by_stored_key = {}
+-- A line belongs to one received report, even when a later death reuses its checksum.
+local report_lines = setmetatable({}, { __mode = "k" })
+
+-- Older saved origins have no death date and cannot safely identify a moderation target.
+local function boundOrigin(realm, checksum)
+	local db = deathlog_data and deathlog_data[realm]
+	local row = db and db[checksum]
+	local origins = deathlog_entry_origin and deathlog_entry_origin[realm]
+	local origin = origins and origins[checksum]
+	if row and type(origin) == "table" and origin.date and origin.date == row.date then return origin end
+end
 
 --- Persist the transmitting player for an entry, if it came in live.
 ---@param realmName string
@@ -1812,17 +1825,18 @@ local dnl_checksum_by_stored_key = {}
 ---@param dnl_checksum string|nil Checksum DNL used (pre-merge; may differ)
 ---@param source string|nil       DNL_Source constant
 function Deathlog_recordEntryOrigin(realmName, stored_checksum, dnl_checksum, source)
-	if not isAttributableSource(source) then return end
 	if not (DeathNotificationLib and DeathNotificationLib.GetEntryOrigin) then return end
 
-	local sender, _, guid = DeathNotificationLib.GetEntryOrigin(dnl_checksum or stored_checksum)
-	if not sender then return end
+	local row = deathlog_data[realmName][stored_checksum]
+	if not row or not row.date then return end
+	local sender, origin, guid, line = DeathNotificationLib.GetEntryOrigin(dnl_checksum or stored_checksum)
+	if source == DeathNotificationLib.SOURCE.UPGRADE then source = origin end
+	if not sender or source ~= origin or not isAttributableSource(source) then return end
 
-	dnl_checksum_by_stored_key[stored_checksum] = dnl_checksum or stored_checksum
-
+	local saved = { name = sender, guid = guid, date = row.date }
 	deathlog_entry_origin[realmName] = deathlog_entry_origin[realmName] or {}
-	-- Stored as a table so the unforgeable sender GUID rides along with the name.
-	deathlog_entry_origin[realmName][stored_checksum] = { name = sender, guid = guid }
+	deathlog_entry_origin[realmName][stored_checksum] = saved
+	if type(line) == "number" and line > 0 then report_lines[saved] = line end
 end
 
 --- Who transmitted this entry to us, or nil when it arrived via sync.
@@ -1831,8 +1845,7 @@ end
 ---@return string|nil sender
 ---@return string|nil guid
 function Deathlog_getEntrySender(realmName, checksum)
-	local realm_origins = deathlog_entry_origin and deathlog_entry_origin[realmName]
-	local origin = realm_origins and realm_origins[checksum]
+	local origin = boundOrigin(realmName, checksum)
 	if not origin then return nil, nil end
 	return origin.name, origin.guid
 end
@@ -1846,6 +1859,12 @@ function Deathlog_forgetEntryOrigin(realmName, checksum)
 	if realm_origins then realm_origins[checksum] = nil end
 end
 
+--- A new synced row can reuse a cleared key without supplying a sender.
+function Deathlog_clearEntryOrigins()
+	wipe(deathlog_entry_origin)
+	wipe(report_lines)
+end
+
 --- Drop origin records whose entry is no longer in the database. Origins are
 --- only useful while the row they describe exists, but purges and merges delete
 --- rows without going through Deathlog_forgetEntryOrigin, so this sweeps the
@@ -1855,38 +1874,32 @@ function Deathlog_pruneEntryOrigins()
 	local realm_origins = deathlog_entry_origin and deathlog_entry_origin[realmName]
 	if not realm_origins then return end
 
-	local db = deathlog_data and deathlog_data[realmName] or {}
-	for cs, _ in pairs(realm_origins) do
-		if not db[cs] then realm_origins[cs] = nil end
+	for cs in pairs(realm_origins) do
+		if not boundOrigin(realmName, cs) then realm_origins[cs] = nil end
 	end
 end
 
---- Sender lookup straight from an entry.
---- Recomputing the entry key is only a fast path: merging a lower-quality
---- arrival into a stored entry rewrites its fields but keeps the original key,
---- so a merged row no longer hashes to the key it lives under. Fall back to
---- matching the stored table by identity, which stays correct across merges.
+-- A checksum excludes date and realm. Only the exact stored row can inherit a sender.
+local function storedOrigin(player_data)
+	if not player_data or not player_data.name or not (DeathNotificationLib and DeathNotificationLib.EntryKey) then return end
+	local realm = Deathlog_getEntryRealm(player_data)
+	local origins = deathlog_entry_origin and deathlog_entry_origin[realm]
+	local db = deathlog_data and deathlog_data[realm]
+	if not origins or not db then return end
+	local key = DeathNotificationLib.EntryKey(player_data)
+	if db[key] == player_data then return boundOrigin(realm, key) end
+	-- A merge can change the fields hashed into the key.
+	for cs in pairs(Deathlog_checksumsForName(realm, player_data.name)) do
+		if db[cs] == player_data then return boundOrigin(realm, cs) end
+	end
+end
+
 ---@param player_data PlayerData|nil
 ---@return string|nil sender
 ---@return string|nil guid
 function Deathlog_getEntrySenderForData(player_data)
-	if not player_data or not player_data["name"] then return nil end
-	if not (DeathNotificationLib and DeathNotificationLib.EntryKey) then return nil end
-
-	local realmName = Deathlog_getEntryRealm(player_data)
-	local sender, guid = Deathlog_getEntrySender(realmName, DeathNotificationLib.EntryKey(player_data))
-	if sender then return sender, guid end
-
-	-- Only live entries are ever recorded, so this table is far smaller than the db.
-	local realm_origins = deathlog_entry_origin and deathlog_entry_origin[realmName]
-	if not realm_origins then return nil end
-	local db = deathlog_data and deathlog_data[realmName]
-	if not db then return nil end
-
-	for cs, origin in pairs(realm_origins) do
-		if db[cs] == player_data then return origin.name, origin.guid end
-	end
-	return nil
+	local origin = storedOrigin(player_data)
+	if origin then return origin.name, origin.guid end
 end
 
 --- True when we know who transmitted the entry, i.e. "report sender" applies.
@@ -1903,7 +1916,7 @@ end
 ---@param sender string       Display name of the sender
 ---@param guid string|nil     Server-stamped chat GUID, if known
 function Deathlog_ignoreSender(sender, guid)
-	local key = guid or sender
+	local key = type(guid) == "string" and guid ~= "" and guid or sender
 	if type(key) ~= "string" or key == "" then return end
 	deathlog_ignored_senders[key] = sender ~= "" and sender or true
 end
@@ -1911,9 +1924,8 @@ end
 ---@param sender string       Display name of the sender
 ---@param guid string|nil     Server-stamped chat GUID, if known
 function Deathlog_unignoreSender(sender, guid)
-	local key = guid or sender
-	if type(key) ~= "string" then return end
-	deathlog_ignored_senders[key] = nil
+	if type(guid) == "string" and guid ~= "" then deathlog_ignored_senders[guid] = nil end
+	if type(sender) == "string" then deathlog_ignored_senders[sender] = nil end
 end
 
 ---@param sender string|nil   Display name of the sender
@@ -2048,10 +2060,7 @@ function Deathlog_refreshAfterModeration()
 	end
 end
 
---- What the user can report for an entry.
---- The dead player's name is always reportable — an offensive character name
---- stands on its own regardless of how the record reached us. The sender is
---- only reportable for live broadcasts, otherwise we would accuse a relayer.
+--- Only a stored live origin identifies the sender. A sync relay isn't a report target.
 ---@param player_data PlayerData
 ---@return { name: string|nil, sender: string|nil, sender_guid: string|nil, name_profane: boolean }
 function Deathlog_getReportTargets(player_data)
@@ -2123,81 +2132,64 @@ local function lowerDeathlogWindowsForReport()
 	end
 end
 
---- Open Blizzard's report dialog for a player name.
---- The dialog lets the user pick the category (InappropriateName etc.),
---- so we only need to supply the name.
----@param player_name string
----@return boolean opened
-function Deathlog_reportPlayer(player_name)
-	if type(player_name) ~= "string" or player_name == "" then return false end
-	if not (ReportInfo and ReportInfo.CreateReportInfoFromType) then return false end
-	if not (ReportFrame and ReportFrame.InitiateReport) then return false end
-	if not (Enum and Enum.ReportType and Enum.ReportType.InWorld) then return false end
-
-	local reportInfo = ReportInfo:CreateReportInfoFromType(Enum.ReportType.InWorld)
-	if not reportInfo then return false end
-
-	ReportFrame:InitiateReport(reportInfo, player_name)
-	lowerDeathlogWindowsForReport()
-	return true
-end
-
---- Live-session chat line ID for the broadcast that carried this entry, if we
---- still hold it. Kept only in DNL's session-local origin registry (never
---- persisted), so a reloaded row returns nil.
+--- Only the original session can identify a chat line.
 ---@param player_data PlayerData|nil
 ---@return number|nil line_id
 ---@return string|nil sender
 function Deathlog_getEntryReportLine(player_data)
-	if not player_data or not player_data["name"] then return nil end
-	if not (DeathNotificationLib and DeathNotificationLib.EntryKey and DeathNotificationLib.GetEntryOrigin) then
-		return nil
+	local origin = storedOrigin(player_data)
+	if origin and report_lines[origin] and Deathlog_getEntryRealm(player_data) == Deathlog_realmKey() then
+		return report_lines[origin], origin.name
 	end
-
-	-- A merged row is stored under a key that no longer matches DNL's checksum,
-	-- so map the stored key back to the checksum DNL recorded the line ID under.
-	local cs = DeathNotificationLib.EntryKey(player_data)
-	local dnl_cs = dnl_checksum_by_stored_key[cs]
-	if not dnl_cs then
-		-- Merges rewrite fields but keep the original key, so the recomputed
-		-- checksum can also miss; fall back to identity-matching the stored row.
-		local db = deathlog_data and deathlog_data[Deathlog_realmKey()]
-		if db then
-			for stored_cs, mapped_cs in pairs(dnl_checksum_by_stored_key) do
-				if db[stored_cs] == player_data then
-					dnl_cs = mapped_cs
-					break
-				end
-			end
-		end
-	end
-
-	local sender, _, _, line_id = DeathNotificationLib.GetEntryOrigin(dnl_cs or DeathNotificationLib.Fletcher16(player_data))
-	if line_id then return line_id, sender end
-	return nil
 end
 
---- Open Blizzard's report dialog for a specific chat MESSAGE (spam/chat), so the
---- offending broadcast text is attached and attributed to the sender. Needs the
---- live chat line ID, which only exists during the session the death arrived in.
----@param sender string      The account that broadcast the message
----@param line_id number     Chat line ID captured at receive time
----@return boolean opened
-function Deathlog_reportPlayerMessage(sender, line_id)
-	if type(sender) ~= "string" or sender == "" then return false end
-	if type(line_id) ~= "number" then return false end
-	if not (ReportInfo and ReportInfo.CreateReportInfoFromType) then return false end
-	if not (ReportFrame and ReportFrame.InitiateReport) then return false end
-	if not (Enum and Enum.ReportType and Enum.ReportType.Chat) then return false end
-	if not (PlayerLocation and PlayerLocation.CreateFromChatLineID) then return false end
+local function lineBelongsTo(line_id, sender, guid)
+	if not C_ChatInfo or type(C_ChatInfo.IsValidChatLine) ~= "function" then return false end
+	local valid = C_ChatInfo.IsValidChatLine(line_id)
+	if Deathlog_isSecret(valid) or not valid then return false end
+	if guid and type(C_ChatInfo.GetChatLineSenderGUID) == "function" then
+		local current = C_ChatInfo.GetChatLineSenderGUID(line_id)
+		return not Deathlog_isSecret(current) and current == guid
+	end
+	if not guid and type(C_ChatInfo.GetChatLineSenderName) == "function" then
+		local name = C_ChatInfo.GetChatLineSenderName(line_id)
+		return not Deathlog_isSecret(name) and DeathNotificationLib.QueryName(name) == sender
+	end
+	return false
+end
 
-	local reportInfo = ReportInfo:CreateReportInfoFromType(Enum.ReportType.Chat)
-	if not reportInfo then return false end
+-- Blizzard uses the name for display. Only a chat line or a GUID identifies the target.
+local function reportAction(player, sender, guid)
+	if type(sender) ~= "string" or sender == "" then return end
+	if not (ReportInfo and ReportInfo.CreateReportInfoFromType and ReportFrame and ReportFrame.InitiateReport) then return end
+	if not (Enum and Enum.ReportType and PlayerLocation and C_ReportSystem and C_ReportSystem.CanReportPlayer) then return end
 
-	local location = PlayerLocation:CreateFromChatLineID(line_id)
-	ReportFrame:InitiateReport(reportInfo, sender, location)
-	lowerDeathlogWindowsForReport()
-	return true
+	local name = entryChatName(player, sender)
+	local line_id = sender ~= player.name and Deathlog_getEntryReportLine(player)
+	local kind, location
+	if line_id and PlayerLocation.CreateFromChatLineID and Enum.ReportType.Chat and lineBelongsTo(line_id, sender, guid) then
+		kind, location = Enum.ReportType.Chat, PlayerLocation:CreateFromChatLineID(line_id)
+	elseif type(guid) == "string" and guid ~= "" and PlayerLocation.CreateFromGUID then
+		kind, location = Enum.ReportType.InWorld, PlayerLocation:CreateFromGUID(guid)
+	end
+	local function allowed()
+		local canReport = C_ReportSystem.CanReportPlayer(location)
+		return not Deathlog_isSecret(canReport) and canReport
+	end
+	if not kind or not location or not allowed() then return end
+	return function()
+		-- A correction can replace the selected row while the menu is open.
+		local current, current_guid = Deathlog_getEntrySenderForData(player)
+		if current ~= sender or current_guid ~= guid then return end
+		if kind == Enum.ReportType.Chat then
+			if Deathlog_getEntryReportLine(player) ~= line_id or not lineBelongsTo(line_id, sender, guid) then return end
+		end
+		if not allowed() then return end
+		local reportInfo = ReportInfo:CreateReportInfoFromType(kind)
+		if not reportInfo then return end
+		ReportFrame:InitiateReport(reportInfo, name, location)
+		lowerDeathlogWindowsForReport()
+	end
 end
 
 --- Append the report / ignore entries shared by the minilog and the main log
@@ -2217,6 +2209,11 @@ function Deathlog_addContextMenuReportItems(player_data)
 		info.text = text
 		info.hasArrow = false
 		info.func = func
+		if not func then
+			info.disabled = true
+			info.tooltipTitle, info.tooltipText = text, Deathlog_L.report_unavailable
+			info.tooltipOnButton, info.tooltipWhileDisabled = true, true
+		end
 		UIDropDownMenu_AddButton(info)
 	end
 
@@ -2230,12 +2227,10 @@ function Deathlog_addContextMenuReportItems(player_data)
 		end)
 	end
 
-	-- The dead player's own name is only worth reporting when nobody else was
-	-- named as the reporter — a third-party report points at the sender instead.
 	if targets.name and not reported_by_third_party then
 		addButton(
 			targets.name_profane and "|cffff4040Report name|r" or "Report player",
-			function() Deathlog_reportPlayer(targets.name) end
+			reportAction(player_data, sender, sender_guid)
 		)
 	end
 
@@ -2256,28 +2251,14 @@ function Deathlog_addContextMenuReportItems(player_data)
 	-- Sender actions only make sense when a third party reported the death: a
 	-- synced entry has no attributable sender and a self-report names the victim.
 	if reported_by_third_party then
-		-- Reporting the sender is always ABOUT what they transmitted, so prefer
-		-- a Chat report with the broadcast text attached (the only type offering
-		-- the Inappropriate Communication / Spam categories). The line ID only
-		-- lives for the session the death arrived in; for older rows fall back
-		-- to a plain in-world report against the sender.
-		local line_id, line_sender = Deathlog_getEntryReportLine(player_data)
-		if line_id and line_sender == sender then
-			addButton(
-				"Report sender: " .. sender,
-				function() Deathlog_reportPlayerMessage(sender, line_id) end
-			)
-		else
-			addButton(
-				"Report sender: " .. sender,
-				function() Deathlog_reportPlayer(sender) end
-			)
-		end
+		addButton("Report sender: " .. sender, reportAction(player_data, sender, sender_guid))
 
 		local ignored = Deathlog_isSenderIgnored(sender, sender_guid)
 		addButton(
 			ignored and ("Unignore sender: " .. sender) or ("Ignore sender: " .. sender),
 			function()
+				local current, guid = Deathlog_getEntrySenderForData(player_data)
+				if current ~= sender or guid ~= sender_guid then return end
 				if ignored then
 					Deathlog_unignoreSender(sender, sender_guid)
 				else
@@ -2355,18 +2336,20 @@ function Deathlog_calculateSkullLocs(_deathlog_data)
 	for _, entry_tbl in pairs(_deathlog_data) do
 		for _, v in pairs(entry_tbl) do
 			Deathlog_YieldCheck()
-			if v["map_id"] and v["map_pos"] then
-				local mid = v["map_id"]
-				if not skull_locs[mid] then skull_locs[mid] = {} end
-				local x, y = Deathlog_parseMapPos(v["map_pos"])
+			local mid = tonumber(v.map_id)
+			if mid and v.map_pos and Deathlog_shouldShowEntry(v) then
+				local x, y = statsPosition(v.map_pos)
 				if x and y then
-					skull_locs[mid][#skull_locs[mid] + 1] = { x * 1000, y * 1000, tonumber(v["source_id"]) }
+					if not skull_locs[mid] then skull_locs[mid] = {} end
+					skull_locs[mid][#skull_locs[mid] + 1] = { x * 1000, y * 1000, tonumber(v.source_id) }
 				end
 			end
 		end
 	end
-	-- Aggregate death points to parent zones using cached bounds
-	for mapid in pairs(skull_locs) do
+	-- Only transform original points. A parent can already contain points from its children.
+	local direct = {}
+	for mapid, points in pairs(skull_locs) do direct[mapid] = #points end
+	for mapid, count in pairs(direct) do
 		local chain = getParentChain(mapid)
 		if #chain > 0 then
 			local current_deaths = skull_locs[mapid]
@@ -2376,7 +2359,7 @@ function Deathlog_calculateSkullLocs(_deathlog_data)
 				if not bounds then break end
 				local parent_id = bounds.parent
 				local transformed = {}
-				for di = 1, #current_deaths do
+				for di = 1, count do
 					local d = current_deaths[di]
 					local px, py = transformPoint(bounds, d[1], d[2])
 					transformed[#transformed + 1] = { px, py, d[3] }

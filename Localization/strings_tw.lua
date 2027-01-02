@@ -43,6 +43,17 @@ DEATHLOG_STRINGS_TW = {
 	race_word = "種族",
 	name_word = "名字",
 	reported_by_word = "回報者",
+	report_unavailable = "無法在《魔獸世界》中檢舉這筆紀錄。",
+	cache_clear = "清空快取",
+	cache_clear_desc = "清除所有伺服器的共用死亡紀錄快取。個人紀錄及已封存的死亡紀錄都會保留。",
+	cache_clear_confirm = "確定要清空所有伺服器的共用死亡紀錄快取嗎？此操作無法復原。",
+	search_auto_refresh = "自動更新搜尋結果",
+	search_auto_refresh_desc = "每 10 秒更新一次搜尋結果的第一頁，並保留目前的篩選條件。",
+	recompute_shipped = "插件已包含統計資料及熱度圖，無須重新計算。",
+	recompute_busy = "Deathlog 仍在計算統計資料，請稍後再試。",
+	recompute_start = "正在根據你的紀錄更新統計資料及熱度圖…",
+	recompute_done = "統計資料及熱度圖已更新。重新開啟 Deathlog 即可查看。",
+	recompute_failed = "無法更新統計資料及熱度圖，請重新輸入 /dl recompute。",
 	show_heatmap = "顯示熱度圖",
 	-- tables
 	tab_table = {

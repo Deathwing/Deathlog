@@ -575,6 +575,8 @@ local function setDeathlogMenuLogData(data)
 	-- stays within the client's per-frame script limit even on large logs, so no
 	-- result cap is needed.
 	local ordered = DeathlogOrderByFast(data)
+	total_pages = math.max(1, math.ceil(#ordered / max_rows))
+	page_number = math.min(page_number, total_pages)
 	cached_sorted_results = ordered
 	cached_filter_version = cached_filter_version + 1
 	
@@ -606,7 +608,6 @@ local function setDeathlogMenuLogData(data)
 	end
 
 	-- Update pagination visibility based on data
-	total_pages = math.max(1, math.ceil(#ordered / max_rows))
 	if font_container.page_str then
 		if #ordered == 0 or total_pages <= 1 then
 			-- Hide pagination entirely if no data or only one page
@@ -655,7 +656,6 @@ local function setDeathlogMenuLogData(data)
 end
 
 local _deathlog_source = {}
-local _deathlog_data = {}
 local _stats = {}
 local _log_normal_params = {}
 local _cause_stats = {}
@@ -732,10 +732,7 @@ end
 
 --- Changes with the filter, the archive, and what Deathlog_shouldShowEntry() hides.
 local function archiveSearchKey(stamp)
-	local hidden = 0
-	for _ in pairs(deathlog_hidden_names or {}) do
-		hidden = hidden + 1
-	end
+	local hidden = table.concat(Deathlog_getHiddenNames(), "\001")
 	return filter_generation .. ":" .. stamp .. ":" .. hidden .. ":" .. tostring(deathlog_settings["addonless_logging"])
 end
 
@@ -759,9 +756,16 @@ local function withArchiveMatches(filtered, matches)
 	return view
 end
 
+---@param with_mirrors boolean|nil
+---@return table
+local function searchSource(with_mirrors)
+	local data = Deathlog_withPersonalLog(_deathlog_source, with_mirrors)
+	return Deathlog_IS_FOREVER and Deathlog_foreverLogView(data) or data
+end
+
 --- Archived matches join from the cache, or with the log matches when a fresh scan ends within ARCHIVE_WAIT_SECONDS; a slower scan shows the log matches first.
 local function showFilteredResults(filter)
-	local filtered = DeathlogFilter(_deathlog_data, filter)
+	local filtered = DeathlogFilter(searchSource(true), filter)
 	local search, realm = false, nil
 	if _get_archive_scope and current_menu_group == "LogTab" then
 		search, realm = _get_archive_scope()
@@ -778,6 +782,11 @@ local function showFilteredResults(filter)
 	local function stillShown()
 		return filter_generation == gen and shown_gen == gen and current_menu_group == "LogTab"
 			and deathlog_menu ~= nil and deathlog_menu:IsShown()
+	end
+	-- Restoring a cached filter can make an in-flight scan obsolete.
+	if key == archive_matches_key and archive_search_key then
+		Deathlog_archiveSearchCancel()
+		archive_search_key, archive_wait = nil, nil
 	end
 	if key ~= archive_matches_key and key ~= archive_search_key then
 		local had_matches = archive_matches ~= nil and archive_matches_gen == gen
@@ -816,21 +825,20 @@ local function showFilteredResults(filter)
 	elseif cached then
 		setDeathlogMenuLogData(withArchiveMatches(filtered, archive_matches))
 	elseif archive_wait then
-		displayPageFromCache()
+		-- The previous page belongs to a different search. Never restore its rows during the wait.
+		cached_sorted_results = nil
+		clearDeathlogMenuLogData()
+		deathlog_menu:SetStatusText("Searching archive...")
 	else
 		setDeathlogMenuLogData(filtered)
 	end
 end
 
----@param with_mirrors boolean|nil
----@return table
-local function searchSource(with_mirrors)
-	local data = Deathlog_withPersonalLog(_deathlog_source, with_mirrors)
-	return Deathlog_IS_FOREVER and Deathlog_foreverLogView(data) or data
-end
-
 local function refreshMenuSearchResults(skipPageReset)
-	_deathlog_data = searchSource(true)
+	if current_menu_group ~= "LogTab" then
+		if not skipPageReset then page_number = 1 end
+		return
+	end
 	clearDeathlogMenuLogData(skipPageReset)
 	local active_filter = _get_active_filter and _get_active_filter()
 	if active_filter and (_get_filters_active and _get_filters_active()) then
@@ -844,9 +852,12 @@ end
 -- Lets moderation actions in utils.lua repaint the log without a reload.
 function Deathlog_menuRefreshSearchResults()
 	if not (deathlog_menu and deathlog_menu:IsShown()) then return end
-	if not _deathlog_data then return end
 	refreshMenuSearchResults(true)
 end
+
+-- Search reuses its controls across tab changes. Keep the applied filters for as long as their labels.
+local server_filter, server_key, name_filter, class_filter, race_filter, zone_filter, guild_filter
+local min_level_filter, max_level_filter, death_source_filter, last_words_filter
 
 local function drawLogTab(container)
 	local scroll_container = AceGUI:Create("SimpleGroup") ---@type AceGUISimpleGroup
@@ -862,17 +873,6 @@ local function drawLogTab(container)
 	filter_generation = filter_generation + 1
 	cancelArchiveSearch()
 
-	local server_filter = nil
-	local server_key = nil
-	local name_filter = nil
-	local class_filter = nil
-	local race_filter = nil
-	local zone_filter = nil
-	local guild_filter = nil
-	local min_level_filter = nil
-	local max_level_filter = nil
-	local death_source_filter = nil
-	local last_words_filter = nil
 	local death_filter_mode = deathlog_settings["search_log_filter_mode"] or "all"
 	if not DeathNotificationLib.GetGuildFilterModeOptions(true)[death_filter_mode] then
 		death_filter_mode = "all"
@@ -1023,7 +1023,7 @@ local function drawLogTab(container)
 			table.insert(entries, { name = serverLabel(current_realm), value = current_realm })
 			added_servers[current_realm] = true
 		end
-		for server_name, server_entries in pairs(_deathlog_data) do
+		for server_name, server_entries in pairs(searchSource(true)) do
 			if not added_servers[server_name] and (server_name ~= Deathlog_PERSONAL_LOG_KEY or next(server_entries)) and offersServer(server_entries) then
 				table.insert(entries, { name = serverLabel(server_name), value = server_name })
 				added_servers[server_name] = true
@@ -1205,9 +1205,19 @@ local function drawLogTab(container)
 		return filtered
 	end
 
+	-- Zone and Instance share one location filter. Choosing All in the inactive menu is a no-op.
+	local function selectLocation(key, other)
+		if other.val == "" then return true end
+		if key == "" then return false end
+		other.val = ""
+		UIDropDownMenu_SetText(other, "All")
+		return true
+	end
+
 	local function zoneDD(frame, level, menuList)
 		local function setFilter()
 			local key = font_container.zone_dd.val
+			if not selectLocation(key, font_container.instance_dd) then return end
 			if key ~= "" then
 				local selected = {}
 				for _, zones in pairs(zone_to_id) do
@@ -1492,6 +1502,7 @@ local function drawLogTab(container)
 	local function instanceDD(frame, level, menuList)
 		local function setFilter()
 			local key = font_container.instance_dd.val
+			if not selectLocation(key, font_container.zone_dd) then return end
 			if key ~= "" then
 				local selected = {}
 				for _, instances in pairs(instance_to_id) do
@@ -1961,7 +1972,7 @@ local function drawLogTab(container)
 	end
 
 	font_container.last_words_check_box:SetPoint("TOPLEFT", font_container.death_filter_dd, "BOTTOMLEFT", 0, 8)
-	font_container.last_words_check_box:SetChecked(false)
+	font_container.last_words_check_box:SetChecked(last_words_filter ~= nil)
 	font_container.last_words_check_box:SetScript("OnClick", function()
 		if font_container.last_words_check_box:GetChecked() == true then
 			last_words_filter = function(_, _entry)
@@ -2884,6 +2895,8 @@ local function drawMenuGroup(container, group)
 		drawCreatureStatisticsTab(container)
 	elseif group == "LogTab" then
 		drawLogTab(container)
+		-- Leaving Search cancels any in-flight archive scan. Restart it on return.
+		refreshMenuSearchResults(true)
 	elseif group == "WatchListTab" then
 		drawWatchListTab(container)
 	end
@@ -3056,6 +3069,7 @@ local function createDeathlogMenu()
 	local function SelectGroup(container, event, group)
 		if group ~= "LogTab" then
 			cancelArchiveSearch()
+			ace_deathlog_menu:SetStatusText("")
 		end
 		current_menu_group = group
 		drawMenuGroup(container, group)
@@ -3091,13 +3105,12 @@ function DeathlogShowMenu(deathlog_data, stats, log_normal_params)
 
 	deathlog_menu:Show()
 	deathlog_cta_banner.updateMenuElement(deathlog_menu.frame)
-	deathlog_tabcontainer:SelectTab("LogTab")
 	_deathlog_source = deathlog_data
 	_stats = stats
 	_log_normal_params = log_normal_params
 	_cause_stats = DeathlogDataCopy.PRECOMPUTED_CAUSE_STATS or {}
-	Deathlog_UpdateMenuSourceKindControl()
-	refreshMenuSearchResults()
+	page_number = 1
+	deathlog_tabcontainer:SelectTab("LogTab")
 
 	if _auto_refresh_ticker then _auto_refresh_ticker:Cancel() end
 	_auto_refresh_ticker = C_Timer.NewTicker(10, function()

@@ -207,7 +207,7 @@ local paused = false
 local live_count = nil
 local archived_keys = {}
 local archived_newest = {}
--- Forever: realm -> checksum -> line set of the deaths archived beside a live death holding their checksum
+-- realm -> checksum -> lines displaced by a different death with the same checksum
 local displaced_lines = {}
 local keys_ready = false
 local rollover_queued = false
@@ -377,7 +377,7 @@ local function buildKeys()
 	keys_ready = true
 end
 
---- The newest chunk with lines of the same kind: rolled over, or displaced (Forever).
+--- The newest chunk with lines of the same kind, rolled over or displaced.
 local function lastChunk(r, displaced)
 	for i = #r.chunks, 1, -1 do
 		local c = r.chunks[i]
@@ -766,7 +766,7 @@ function Deathlog_isArchived(realm, checksum, date, entry)
 	return false
 end
 
---- Forever: archives one record now, so a different death can hold its checksum in the live log; false when it cannot be archived.
+--- Archive one record so a different death can hold its checksum in the live log.
 ---@param realm string
 ---@param checksum string
 ---@param entry table
@@ -807,7 +807,6 @@ local function searchJob(snap, filter)
 	local matches, n = {}, 0
 	local entry, extra = {}, {}
 	local forget = Deathlog_forgetCachedSource
-	local forever = Deathlog_IS_FOREVER
 	local start, tick = debugprofilestop(), 0
 	for _, c in ipairs(snap) do
 		local realm = c.realm
@@ -821,16 +820,10 @@ local function searchJob(snap, filter)
 			local key = unesc(v[1])
 			local db = deathlog_data[realm]
 			local live = db and db[key]
-			local slot = key
-			-- Forever archives a different death beside the live one holding its checksum; that one is listed too.
-			if forever then
-				decodeInto(v, entry, extra)
-				if live and not sameDeath(live, entry) then live = nil end
-				slot = key .. "#" .. tostring(entry["date"])
-			end
-			-- An interrupted rollover can leave a record both live and archived.
-			if not live and not found[slot] then
-				if not forever then decodeInto(v, entry, extra) end
+			decodeInto(v, entry, extra)
+			-- A repeated checksum can mean either a reroll or an interrupted rollover.
+			local slot = key .. "#" .. tostring(entry["date"])
+			if not found[slot] and (not live or not sameDeath(live, entry)) then
 				if Deathlog_shouldShowEntry(entry) and filter(realm, entry) then
 					local _, e = decode(line)
 					found[slot] = e

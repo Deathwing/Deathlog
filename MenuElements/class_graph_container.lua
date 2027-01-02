@@ -297,30 +297,25 @@ function graph_container.updateMenuElement(scroll_frame, class_id, stats_tbl, se
 			end
 		elseif model == "Kaplan-Meier" then
 			local class_colors = deathlog_class_colors
-			for i = 2, MAX_PLAYER_LEVEL do
-				for k, v in pairs(class_tbl) do
-					local alpha = 0.2
-					if class_id == v then
-						alpha = 1
+			for k, v in pairs(class_tbl) do
+				local curve = kaplan_meier[v]
+				local alpha = class_id == v and 1 or 0.2
+				for i = 2, MAX_PLAYER_LEVEL do
+					local name = "cdf" .. k .. i
+					if curve then
+						-- Older tables stop at level 60 on TBC.
+						local previous = curve[i - 1] or curve[60] or 0
+						local current = curve[i] or curve[60] or 0
+						createLine(name, {
+							graph_container.offsetx + (i - 1) / MAX_PLAYER_LEVEL * graph_container.width,
+							previous * graph_container.height + _offsety,
+						}, {
+							graph_container.offsetx + i / MAX_PLAYER_LEVEL * graph_container.width,
+							current * graph_container.height + _offsety,
+						}, class_colors[k], nil, alpha)
+					elseif graph_lines[name] then
+						graph_lines[name]:Hide()
 					end
-					if kaplan_meier[v] == nil then break end
-					-- Get values with fallback for TBC levels beyond precomputed data
-					local km_prev = kaplan_meier[v][i - 1]
-					local km_curr = kaplan_meier[v][i]
-					-- If data missing, extrapolate from last known value
-					if km_prev == nil then
-						km_prev = kaplan_meier[v][60] or 0
-					end
-					if km_curr == nil then
-						km_curr = kaplan_meier[v][60] or 0
-					end
-					createLine("cdf" .. k .. i, {
-						graph_container.offsetx + (i - 1) / MAX_PLAYER_LEVEL * graph_container.width,
-						km_prev * graph_container.height + _offsety,
-					}, {
-						graph_container.offsetx + i / MAX_PLAYER_LEVEL * graph_container.width,
-						km_curr * graph_container.height + _offsety,
-					}, class_colors[k], nil, alpha)
 				end
 			end
 		end

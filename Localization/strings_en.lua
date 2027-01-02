@@ -43,6 +43,17 @@ DEATHLOG_STRINGS_EN = {
 	race_word = "Race",
 	name_word = "Name",
 	reported_by_word = "Reported by",
+	report_unavailable = "WoW can't accept a report for this entry.",
+	cache_clear = "Clear cache",
+	cache_clear_desc = "Clear shared deaths from the cache on all realms. Your personal log and archived deaths stay intact.",
+	cache_clear_confirm = "Clear cached shared deaths for all realms? This cannot be undone.",
+	search_auto_refresh = "Auto-refresh search results",
+	search_auto_refresh_desc = "Refresh the first page of Search every 10 seconds. Your filters stay in place.",
+	recompute_shipped = "This installation uses bundled statistics and heatmaps. There’s nothing to recalculate.",
+	recompute_busy = "Deathlog is still calculating statistics. Try again in a moment.",
+	recompute_start = "Updating statistics and heatmaps from your log…",
+	recompute_done = "Statistics and heatmaps are up to date. Reopen Deathlog to see them.",
+	recompute_failed = "Couldn’t update statistics and heatmaps. Try /dl recompute again.",
 	show_heatmap = "Show heatmap",
 	-- tables
 	tab_table = {
